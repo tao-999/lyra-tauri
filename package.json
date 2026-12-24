@@ -1,0 +1,52 @@
+{
+  "name": "lyra-tauri",
+  "productName": "Lyra",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Lyra｜你的本地 AI 伙伴（Tauri 版）",
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build:boot && tauri dev",
+    "dev:web": "vite",
+    "build:boot": "esbuild src/renderer/src/boot-scene.ts --bundle --format=esm --minify --outfile=src/renderer/public/boot-scene.global.js",
+    "build": "npm run typecheck && npm run build:boot && vite build",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "dist": "npm run build:boot && tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.9.0",
+    "@tauri-apps/plugin-dialog": "^2.4.0",
+    "@tauri-apps/plugin-opener": "^2.5.0"
+  },
+  "devDependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "esbuild": "^0.27.0",
+    "katex": "^0.17.0",
+    "lucide-react": "^0.468.0",
+    "monaco-editor": "^0.55.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "react-virtuoso": "^4.18.12",
+    "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "three": "^0.187.0",
+    "typescript": "^6.0.3",
+    "vite": "^7.3.6",
+    "zustand": "^5.0.14"
+  },
+  "overrides": {
+    "dompurify": "^3.4.11"
+  }
+}

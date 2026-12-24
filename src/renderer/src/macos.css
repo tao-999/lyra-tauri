@@ -1,0 +1,816 @@
+/* Desktop geometry and interaction layer. Legacy CSS keeps component behavior. */
+:root {
+  --mac-window: rgba(16, 18, 25, .92);
+  --mac-content: rgba(15, 17, 23, .94);
+  --mac-sidebar: rgba(38, 47, 65, .76);
+  --mac-toolbar: rgba(48, 53, 66, .58);
+  --mac-raised: rgba(55, 59, 72, .9);
+  --mac-fill: rgba(255, 255, 255, .085);
+  --mac-fill-hover: rgba(255, 255, 255, .14);
+  --mac-line: rgba(255, 255, 255, .095);
+  --mac-label: rgba(255, 255, 255, .94);
+  --mac-secondary: rgba(235, 235, 245, .68);
+  --mac-tertiary: rgba(235, 235, 245, .42);
+  --mac-blue: #0a84ff;
+  --mac-cyan: #64d2ff;
+  --mac-green: #30d158;
+  --mac-red: #ff453a;
+  --mac-orange: #ff9f0a;
+  --mac-purple: #bf5af2;
+  --bg: var(--mac-content);
+  --bg-soft: rgba(24, 27, 35, .92);
+  --panel: rgba(36, 40, 51, .82);
+  --panel-2: rgba(51, 55, 68, .82);
+  --panel-3: rgba(68, 72, 87, .78);
+  --line: var(--mac-line);
+  --line-soft: rgba(255, 255, 255, .055);
+  --text: var(--mac-label);
+  --muted: var(--mac-secondary);
+  --faint: var(--mac-tertiary);
+  --accent: var(--mac-blue);
+  --accent-2: #0071e3;
+  --accent-soft: rgba(10, 132, 255, .17);
+  --cyan: var(--mac-cyan);
+  --green: var(--mac-green);
+  --red: var(--mac-red);
+  --orange: var(--mac-orange);
+  --shadow: 0 38px 110px rgba(0, 0, 0, .65);
+}
+
+html, body, #root { background: #0d1017; }
+body {
+  color: var(--mac-label);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 13px;
+  letter-spacing: -.008em;
+}
+body::before {
+  position: fixed;
+  inset: -20%;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse at 13% 5%, rgba(31, 126, 255, .95), rgba(31, 126, 255, .18) 27%, transparent 48%),
+    radial-gradient(ellipse at 78% 3%, rgba(191, 90, 242, .7), rgba(191, 90, 242, .14) 29%, transparent 49%),
+    radial-gradient(ellipse at 57% 95%, rgba(0, 199, 190, .5), transparent 46%),
+    linear-gradient(145deg, #102a56, #391f64 52%, #073b4f);
+  content: "";
+  filter: saturate(118%);
+}
+button, input, select, textarea { font-family: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, .34) !important;
+}
+::selection { background: rgba(10, 132, 255, .64); color: #fff; }
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 99px; background: rgba(235,235,245,.3); background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(235,235,245,.44); background-clip: padding-box; }
+
+/* Unified macOS window instead of three prototype cards. */
+.app-shell {
+  grid-template-rows: 52px minmax(0, 1fr) 22px;
+  background: linear-gradient(90deg, rgba(26,45,74,.68), rgba(15,17,23,.92) 43%);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.075);
+}
+.titlebar {
+  position: relative;
+  padding: 0 16px 0 84px;
+  border-bottom: 1px solid rgba(255,255,255,.075);
+  background: rgba(32,37,49,.68);
+  box-shadow: 0 1px 0 rgba(0,0,0,.28);
+  backdrop-filter: blur(44px) saturate(180%);
+}
+.mac-traffic-lights { left: 18px; gap: 8px; }
+.mac-traffic-light { width: 13px; height: 13px; border: 0; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.42), 0 1px 1px rgba(0,0,0,.2); }
+.titlebar-brand { position: absolute; left: 50%; gap: 7px; transform: translateX(-50%); }
+.brand-glyph, .about-logo {
+  border: 1px solid rgba(255,255,255,.2);
+  background: linear-gradient(145deg, #48a8ff, #0a84ff 52%, #5e5ce6);
+  box-shadow: 0 12px 32px rgba(0,98,220,.3), inset 0 1px 0 rgba(255,255,255,.35);
+}
+.brand-glyph { width: 25px; height: 25px; border-radius: 7px; }
+.titlebar-brand strong { font-size: 12px; font-weight: 600; }
+.titlebar-workspace { color: var(--mac-tertiary); }
+.titlebar-about { height: 28px; margin-left: auto; padding: 0 10px; border-radius: 7px; color: var(--mac-secondary); font-size: 11px; }
+.titlebar-about:hover { border-color: transparent; background: var(--mac-fill-hover); color: #fff; }
+.app-content { gap: 0; padding: 0; background: transparent; }
+.navigation-shell, .chat-column, .workspace { overflow: hidden; border: 0; border-radius: 0; box-shadow: none; }
+.navigation-shell {
+  background: linear-gradient(180deg, rgba(58,73,101,.72), rgba(29,38,55,.76)), rgba(25,32,45,.65);
+  backdrop-filter: blur(50px) saturate(175%);
+}
+.chat-column { border-left: 1px solid rgba(0,0,0,.38); background: rgba(24,27,35,.9); box-shadow: inset 1px 0 rgba(255,255,255,.045); backdrop-filter: blur(40px) saturate(145%); }
+.workspace { border-left: 1px solid rgba(0,0,0,.52); background: rgba(12,14,19,.97); box-shadow: inset 1px 0 rgba(255,255,255,.035); }
+.resize-handle.vertical { z-index: 90; width: 1px; margin: 0; background: rgba(255,255,255,.055); }
+.resize-handle.vertical::after { top: 0; bottom: 0; left: -3px; width: 7px; background: transparent; }
+.resize-handle.vertical:hover::after, body.is-resizing .resize-handle.vertical::after { left: -1px; width: 3px; border-radius: 0; background: var(--mac-blue); }
+
+/* Sidebar, explorer and search. */
+.navigation-shell .activity-bar { width: 58px; padding: 9px 7px; border-right: 1px solid rgba(255,255,255,.07); background: rgba(8,15,27,.23); box-shadow: none; }
+.activity-logo { width: 42px; height: 38px; margin: 0 0 7px; border-bottom-color: rgba(255,255,255,.08); color: rgba(255,255,255,.83); }
+.activity-main { gap: 5px; }
+.activity-button { width: 44px; min-height: 46px; border-radius: 10px; color: rgba(235,235,245,.54); }
+.activity-button:hover { background: rgba(255,255,255,.09); color: #fff; }
+.activity-button.active { background: rgba(255,255,255,.16); box-shadow: 0 1px 4px rgba(0,0,0,.24), inset 0 1px rgba(255,255,255,.1); color: #fff; }
+.navigation-shell .left-panel, .project-sidebar, .search-panel { background: transparent; }
+.project-sidebar-head, .navigation-shell .panel-header { min-height: 54px; padding: 0 13px; border-bottom-color: rgba(255,255,255,.075); background: rgba(255,255,255,.018); }
+.eyebrow { color: var(--mac-tertiary); font-size: 10px; font-weight: 600; letter-spacing: .01em; }
+.project-root-path, .workspace-root-path { color: rgba(235,235,245,.52); }
+.project-tree, .search-results, .session-list, .skills-list, .token-model-list, .token-call-list { padding: 7px; }
+.tree-row, .session-row-main, .search-result { min-height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--mac-secondary); }
+.tree-row:hover, .session-row-main:hover, .search-result:hover { background: rgba(255,255,255,.085); color: #fff; }
+.navigation-shell .tree-row.selected, .navigation-shell .workspace-root-node.cwd > .tree-group > .tree-row:first-child, .session-row-main.active {
+  background: rgba(10,132,255,.2);
+  box-shadow: none;
+  color: rgba(255,255,255,.94);
+}
+.navigation-shell .tree-row { border-radius:5px; }
+.navigation-shell .tree-row.selected { background:rgba(10,132,255,.16); }
+.navigation-shell .tree-row.selected::before { position:absolute; left:1px; width:2px; height:16px; border-radius:2px; background:#64b5ff; content:""; }
+.navigation-shell .workspace-root-node.cwd > .tree-group > .tree-row:first-child { background:transparent; color:#fff; font-weight:600; }
+.project-open-empty, .skills-empty, .image-settings-empty, .token-chart-empty { border: 0; border-radius: 12px; background: rgba(255,255,255,.035); box-shadow: inset 0 1px rgba(255,255,255,.045); }
+
+/* Native-feeling toolbar controls and menus. */
+.chat-header, .workspace-toolbar { min-height: 54px; border-bottom-color: rgba(255,255,255,.075); background: var(--mac-toolbar); box-shadow: inset 0 -1px rgba(0,0,0,.2); backdrop-filter: blur(38px) saturate(175%); }
+.chat-header { z-index: 320; height: 54px; padding: 0 12px; }
+.workspace-toolbar { padding: 0 13px; }
+.session-current, .model-picker, .permission-picker, .thinking-picker, .mode-picker, .composer-footer-controls,
+.toolbar-button, .icon-button, .secondary-button, .ghost-button, .primary-button, .primary-small, .primary {
+  border-color: rgba(255,255,255,.11);
+  background: linear-gradient(180deg, rgba(255,255,255,.12), rgba(255,255,255,.065));
+  box-shadow: inset 0 1px rgba(255,255,255,.075), 0 1px 2px rgba(0,0,0,.22);
+}
+.session-current:hover, .model-picker:hover, .permission-picker:hover, .thinking-picker:hover,
+.toolbar-button:hover, .icon-button:hover, .secondary-button:hover, .ghost-button:hover, .primary-small:hover {
+  border-color: rgba(255,255,255,.16); background: linear-gradient(180deg, rgba(255,255,255,.18), rgba(255,255,255,.1)); color: #fff;
+}
+.session-current { width: min(300px,100%); height: 30px; border-radius: 8px; }
+.session-popover, .project-context-menu, .editor-tab-context, .mention-popup, .image-context-menu, .task-progress-popover, .image-queue-panel {
+  border: 1px solid rgba(255,255,255,.15); border-radius: 12px; background: rgba(47,51,62,.91);
+  box-shadow: 0 22px 54px rgba(0,0,0,.56), inset 0 1px rgba(255,255,255,.1); backdrop-filter: blur(44px) saturate(185%);
+}
+.session-popover { top: 39px; z-index: 1000; }
+.mode-picker .mac-select-trigger { color:#4cd964; }
+.primary-button, .primary, .send-button:not(.stop) { border-color: rgba(78,164,255,.65); background: linear-gradient(180deg,#2494ff,#0879e8); box-shadow: inset 0 1px rgba(255,255,255,.3), 0 5px 16px rgba(0,91,210,.3); color:#fff; }
+.primary-button:hover, .primary:hover, .send-button:not(.stop):hover { background: linear-gradient(180deg,#45a4ff,#0a84ff); }
+.danger-text-button, .ghost-button.danger, .danger { color: #ff6961; }
+
+/* Chat, reasoning, tools and composer. */
+/* 消息区不自带灰底：透明继承 .chat-column 底色，避免叠加发灰。 */
+.chat-scroll-region { background: transparent; }
+.message-list { padding-top: 20px; }
+.message-card { margin-bottom: 18px; }
+.message-avatar { border:1px solid rgba(255,255,255,.12); background:linear-gradient(145deg,rgba(10,132,255,.3),rgba(94,92,230,.26)); box-shadow:0 6px 18px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.13); }
+.message-card.user .message-body { border:1px solid rgba(255,255,255,.1); border-radius:17px; background:linear-gradient(180deg,rgba(67,73,89,.86),rgba(51,56,69,.86)); box-shadow:0 8px 24px rgba(0,0,0,.22),inset 0 1px rgba(255,255,255,.08); }
+.message-meta, .message-result-actions, .response-timer { color: var(--mac-tertiary); }
+.thinking-preview, .inline-approval-card, .generated-image-block, .code-run-result, .file-run-output {
+  border:1px solid rgba(255,255,255,.085); border-radius:12px; background:rgba(42,45,56,.72); box-shadow:inset 0 1px rgba(255,255,255,.045),0 5px 18px rgba(0,0,0,.13);
+}
+.thinking-preview { border-color:rgba(94,92,230,.22); background:linear-gradient(145deg,rgba(61,59,97,.42),rgba(39,43,55,.72)); }
+.inline-approval-card { border-color:rgba(255,159,10,.35); background:linear-gradient(145deg,rgba(92,64,24,.46),rgba(45,42,38,.84)); }
+.markdown-preview blockquote, .message-body blockquote { border-left-color:var(--mac-blue); background:rgba(10,132,255,.085); }
+.markdown-preview :not(pre)>code, .message-body :not(pre)>code { border:1px solid rgba(255,255,255,.085); border-radius:5px; background:rgba(0,0,0,.28); color:#b9e3ff; }
+.markdown-code-block, .markdown-preview pre { border:1px solid rgba(255,255,255,.085); border-radius:11px; background:rgba(5,7,11,.72); box-shadow:inset 0 1px rgba(255,255,255,.035); }
+.composer-wrap { padding:10px 13px 12px; border-top:1px solid rgba(255,255,255,.055); background:rgba(27,29,36,.68); backdrop-filter:blur(34px) saturate(165%); }
+.composer-tools { padding:0 3px 7px; }
+.composer-tool { border-radius:7px; color:var(--mac-secondary); }
+.composer-tool:hover { background:transparent; color:#fff; }
+.composer-tool.active { background:transparent; color:#4cd964; }
+.composer { border:1px solid rgba(255,255,255,.13); border-radius:16px; background:rgba(48,52,63,.88); box-shadow:0 12px 32px rgba(0,0,0,.3),inset 0 1px rgba(255,255,255,.085); backdrop-filter:blur(38px) saturate(170%); }
+.composer:focus-within, .composer-wrap.mode-agent .composer:focus-within { border-color:rgba(10,132,255,.82); box-shadow:0 0 0 3px rgba(10,132,255,.26),0 16px 36px rgba(0,0,0,.34); }
+input::placeholder, textarea::placeholder { color:rgba(235,235,245,.34); }
+.selection-chip, .attachment-chip, .image-attachment-chip, .cwd-badge { border-color:rgba(10,132,255,.22); border-radius:7px; background:rgba(10,132,255,.13); color:#8cc8ff; }
+.chat-minimap-panel, .scroll-to-bottom-button, .task-progress-orb { border:1px solid rgba(255,255,255,.13); background:rgba(49,53,65,.88); box-shadow:0 12px 30px rgba(0,0,0,.36),inset 0 1px rgba(255,255,255,.1); backdrop-filter:blur(30px); }
+
+/* Editor, tabs, diff and terminal. */
+.workspace-title-icon, .empty-orb, .editor-empty-mark, .image-settings-icon { border:1px solid rgba(100,210,255,.18); background:linear-gradient(145deg,rgba(10,132,255,.25),rgba(94,92,230,.16)); box-shadow:0 12px 34px rgba(0,85,185,.2),inset 0 1px rgba(255,255,255,.13); color:#80c7ff; }
+.editor-tabs { height:39px; padding:5px 7px 4px; border-bottom:1px solid rgba(255,255,255,.06); background:rgba(31,34,42,.92); box-shadow:inset 0 -1px rgba(0,0,0,.24); }
+.editor-tab { height:30px; border:0; border-radius:8px; color:var(--mac-secondary); }
+.editor-tab:hover { background:rgba(255,255,255,.065); }
+.editor-tab.active { background:rgba(255,255,255,.13); box-shadow:inset 0 1px rgba(255,255,255,.075),0 1px 4px rgba(0,0,0,.22); color:#fff; }
+.editor-tab.active::before { display:none; }
+.editor-content, .editor-area { background:#101218; }
+.editor-empty { background:radial-gradient(circle at 52% 35%,rgba(10,132,255,.075),transparent 34%),#101218; }
+.open-workspace-card { border:0; border-radius:14px; background:rgba(255,255,255,.04); box-shadow:inset 0 1px rgba(255,255,255,.05); }
+.open-workspace-card:hover { background:rgba(10,132,255,.1); }
+.workspace-bottom-panel-bar { border-top-color:rgba(255,255,255,.075); background:rgba(36,39,48,.9); }
+.workspace-bottom-panel-bar>button.active { color:#fff; box-shadow:inset 0 -2px var(--mac-blue); }
+.terminal-panel, .xterm-host, .file-run-output { background:#0d0f14; }
+.terminal-panel { border-top:1px solid rgba(255,255,255,.075); background:rgba(17,19,24,.96); box-shadow:inset 0 1px rgba(255,255,255,.025); }
+.xterm-host { padding:10px 12px; background:linear-gradient(180deg,#121419,#0e1015); }
+.xterm .xterm-viewport { background:transparent !important; }
+.xterm .xterm-screen { filter:saturate(108%); }
+.statusbar { min-height:22px; border-top:1px solid rgba(255,255,255,.07); background:rgba(34,38,48,.78); color:rgba(235,235,245,.52); backdrop-filter:blur(36px) saturate(165%); }
+.agent-inline-diff-bar { border-color:rgba(255,255,255,.1); border-radius:9px; background:rgba(46,49,59,.94); box-shadow:0 8px 22px rgba(0,0,0,.36); }
+.diff-review-actions button:first-child { color:#ff6961; }
+.diff-review-actions button:last-child { color:#55dc78; }
+
+/* Every form and every modal/sheet uses one macOS material system. */
+.field-label input, .field-label textarea, .field-label select, .instructions-editor, .image-settings-field input, .image-settings-field select,
+.token-chart-date-filter input[type='date'], .search-box, .session-search, .tree-rename-input {
+  border:1px solid rgba(255,255,255,.11); border-radius:8px; background:rgba(7,9,14,.42); box-shadow:inset 0 1px 2px rgba(0,0,0,.2),0 1px rgba(255,255,255,.035); color:var(--mac-label);
+}
+.field-label input:hover, .field-label textarea:hover, .field-label select:hover, .instructions-editor:hover, .image-settings-field input:hover, .image-settings-field select:hover { border-color:rgba(255,255,255,.18); }
+.field-label input:focus, .field-label textarea:focus, .field-label select:focus, .instructions-editor:focus, .image-settings-field input:focus, .image-settings-field select:focus { border-color:rgba(10,132,255,.82); box-shadow:0 0 0 3px rgba(10,132,255,.24); }
+input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
+.toggle-track { border:0; background:rgba(120,120,128,.42); box-shadow:inset 0 1px 2px rgba(0,0,0,.24); }
+.creation-confirm-toggle.active .toggle-track, .skill-toggle input:checked + .toggle-track { background:var(--mac-green); }
+.settings-modal-backdrop, .image-settings-backdrop, .about-modal-backdrop, .token-chart-overlay, .agent-approval-backdrop, .skill-editor-overlay {
+  inset:52px 0 22px; padding:26px; background:rgba(4,6,10,.4); backdrop-filter:blur(20px) saturate(130%);
+}
+.settings-modal, .image-settings-dialog, .about-modal, .token-chart-modal, .agent-approval-dialog, .skill-editor, .project-name-dialog {
+  overflow:hidden; border:1px solid rgba(255,255,255,.15); border-radius:16px;
+  background:
+    radial-gradient(circle at 8% 0, rgba(10,132,255,.16), transparent 34%),
+    radial-gradient(circle at 92% 100%, rgba(191,90,242,.1), transparent 38%),
+    linear-gradient(135deg,rgba(55,66,89,.82),rgba(31,35,46,.95) 36%),rgba(34,38,49,.96);
+  box-shadow:0 38px 110px rgba(0,0,0,.65),inset 0 1px rgba(255,255,255,.11); backdrop-filter:blur(52px) saturate(185%);
+}
+.settings-modal { width:min(980px,calc(100vw - 64px)); max-height:calc(100vh - 112px); }
+.settings-modal>.panel-header, .image-settings-dialog>header, .token-chart-header, .skill-editor>header { min-height:62px; padding:0 18px; border-bottom:1px solid rgba(255,255,255,.085); background:rgba(255,255,255,.035); box-shadow:inset 0 -1px rgba(0,0,0,.2); }
+.settings-modal .settings-content, .image-settings-content, .token-chart-content { padding:18px; background:rgba(12,14,19,.16); }
+.settings-group, .image-settings-card, .token-chart-summary article, .remote-config-card, .active-model-card, .skill-item,
+.token-model-row, .token-call-row, .token-calendar, .token-call-detail {
+  border:1px solid rgba(151,190,255,.1); border-radius:12px;
+  background:linear-gradient(145deg,rgba(106,145,205,.085),rgba(170,112,219,.035)),rgba(255,255,255,.025);
+  box-shadow:inset 0 1px rgba(255,255,255,.055),0 4px 16px rgba(0,0,0,.12);
+}
+.settings-group:hover, .image-settings-card:hover, .skill-item:hover, .token-model-row:hover, .token-call-row:hover { border-color:rgba(255,255,255,.12); background:rgba(255,255,255,.07); }
+.settings-group h3, .settings-title-row strong, .image-settings-card-title strong { color:var(--mac-label); font-size:13px; font-weight:600; }
+.settings-title-row p, .image-settings-card-title small, .settings-autosave-status { color:var(--mac-tertiary); }
+.settings-link-button, .markdown-preview a { color:#64b5ff; }
+.token-chart-toolbar, .token-chart-legend, .token-chart-date-filter, .token-call-detail-header { border-color:rgba(255,255,255,.075); background:rgba(0,0,0,.12); }
+.token-chart-ranges { padding:2px; border-radius:8px; background:rgba(0,0,0,.24); }
+.token-chart-ranges button { border-radius:6px; }
+.token-chart-ranges button.active { background:rgba(255,255,255,.16); box-shadow:0 1px 3px rgba(0,0,0,.25); color:#fff; }
+.token-model-bar { overflow:hidden; border-radius:99px; background:rgba(0,0,0,.28); }
+.token-model-bar .input, .token-chart-legend i.input { background:linear-gradient(90deg,#0a84ff,#64d2ff); }
+.token-model-bar .output, .token-chart-legend i.output { background:linear-gradient(90deg,#bf5af2,#ff375f); }
+.token-days>button { border-color:rgba(255,255,255,.075); border-radius:9px; background:rgba(255,255,255,.035); }
+.token-days>button.used { border-color:rgba(10,132,255,calc(.25 + var(--heat)*.45)); background:linear-gradient(145deg,rgba(10,132,255,calc(.12 + var(--heat)*.35)),rgba(94,92,230,calc(.08 + var(--heat)*.24))); }
+.token-days>button.selected { box-shadow:inset 0 0 0 2px #64b5ff,0 7px 18px rgba(0,94,210,.2); }
+.about-modal { width:min(440px,calc(100vw - 52px)); padding:28px; text-align:center; }
+.about-logo { border-radius:18px; }
+.about-modal dl { overflow:hidden; border:1px solid rgba(255,255,255,.08); border-radius:11px; background:rgba(0,0,0,.16); }
+.about-modal dl>div { border-bottom-color:rgba(255,255,255,.07); }
+.about-close { top:13px; right:13px; border-radius:50%; background:rgba(120,120,128,.26); }
+
+/* Menus, images and layering. */
+.project-context-menu button, .editor-tab-context button, .image-context-menu button { border-radius:6px; }
+.project-context-menu button:hover, .editor-tab-context button:hover, .image-context-menu button:hover { background:var(--mac-blue); color:#fff; }
+.generated-image-item, .message-image-thumbnail, .image-preview { overflow:hidden; border:1px solid rgba(255,255,255,.1); border-radius:12px; background:rgba(0,0,0,.18); box-shadow:0 8px 24px rgba(0,0,0,.25); }
+.message-image-lightbox { background:rgba(5,6,10,.78); backdrop-filter:blur(24px) saturate(130%); }
+.image-queue-badge { border-color:rgba(100,210,255,.23); background:rgba(10,132,255,.16); color:#8fd0ff; }
+.chat-header, .session-history-wrap { overflow:visible; isolation:isolate; }
+.session-history-wrap { z-index:4; }
+.session-popover { z-index:1000; }
+.chat-scroll-region { z-index:1; }
+
+/* Custom menu replaces Chromium's Windows-looking native select popup. */
+.mac-select { min-width:0; flex:1; }
+.mac-select-trigger {
+  display:flex; width:100%; height:28px; min-width:0; align-items:center; justify-content:space-between; gap:8px;
+  padding:0 8px; border:1px solid rgba(255,255,255,.11); border-radius:7px;
+  background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.065));
+  box-shadow:inset 0 1px rgba(255,255,255,.075),0 1px 2px rgba(0,0,0,.22); color:var(--mac-label); cursor:default;
+}
+.mac-select-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mac-select-trigger svg { flex:0 0 auto; color:var(--mac-tertiary); transition:transform 150ms ease; }
+.mac-select.open .mac-select-trigger { border-color:rgba(10,132,255,.72); box-shadow:0 0 0 3px rgba(10,132,255,.22); }
+.mac-select.open .mac-select-trigger svg { transform:rotate(180deg); }
+.mac-select-menu {
+  position:fixed; z-index:10000; overflow:auto; box-sizing:border-box; padding:5px; border:1px solid rgba(255,255,255,.16); border-radius:11px;
+  background:rgba(48,52,64,.93); box-shadow:0 24px 58px rgba(0,0,0,.62),inset 0 1px rgba(255,255,255,.11);
+  backdrop-filter:blur(46px) saturate(185%); animation:mac-menu-in 120ms ease-out;
+}
+.mac-select-group + .mac-select-group { margin-top:4px; padding-top:4px; border-top:1px solid rgba(255,255,255,.08); }
+.mac-select-group>header { padding:5px 9px 4px; color:var(--mac-tertiary); font-size:10px; font-weight:600; }
+.mac-select-group>button { display:flex; width:100%; min-height:26px; align-items:center; justify-content:space-between; gap:10px; padding:0 9px; border:0; border-radius:6px; background:transparent; color:var(--mac-label); cursor:default; font-size:11px; line-height:1.2; text-align:left; }
+.mac-select-group>button span { min-width:max-content; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mac-select-group>button:hover { background:var(--mac-blue); color:#fff; }
+.mac-select-group>button.selected { font-weight:600; }
+.mac-select-group>button svg { color:#fff; }
+@keyframes mac-menu-in { from { opacity:0; transform:translateY(-4px) scale(.985); } to { opacity:1; transform:none; } }
+
+/* Composer footer is a flat macOS toolbar, never a row of boxed widgets. */
+.composer-footer-controls { gap:3px; padding:2px; border:0; background:transparent; box-shadow:none; }
+.composer-footer-controls .mode-picker,
+.composer-footer-controls .permission-picker,
+.composer-footer-controls .thinking-picker,
+.composer-footer-controls .reasoning-effort-picker,
+.composer-footer-controls .model-picker,
+.composer-footer-controls .creation-confirm-toggle { min-height:27px; border:0; border-radius:7px; background:transparent; box-shadow:none; }
+.composer-footer-controls .mode-picker,
+.composer-footer-controls .permission-picker,
+.composer-footer-controls .thinking-picker { gap:4px; padding:0 4px 0 7px; }
+.composer-footer-controls .reasoning-effort-picker { display:flex; flex:0 0 auto; width:max-content; min-width:max-content; align-items:center; padding:0 3px; white-space:nowrap; }
+.composer-footer-controls .reasoning-effort-picker .mac-select { flex:0 0 auto; width:max-content; min-width:max-content; }
+.composer-footer-controls .mode-picker:hover,
+.composer-footer-controls .permission-picker:hover,
+.composer-footer-controls .thinking-picker:hover,
+.composer-footer-controls .reasoning-effort-picker:hover,
+.composer-footer-controls .model-picker:hover,
+.composer-footer-controls .creation-confirm-toggle:hover { background:rgba(255,255,255,.075); }
+.composer-footer-controls .creation-confirm-toggle { padding:0 7px; }
+.composer-footer-controls .mac-select-trigger { height:25px; padding:0 4px; border:0; background:transparent; box-shadow:none; }
+.composer-footer-controls .mode-picker .mac-select-trigger,
+.composer-footer-controls .permission-picker .mac-select-trigger,
+.composer-footer-controls .thinking-picker .mac-select-trigger { gap:2px; padding:0 1px; }
+.composer-footer-controls .mode-picker .mac-select-trigger span,
+.composer-footer-controls .permission-picker .mac-select-trigger span,
+.composer-footer-controls .thinking-picker .mac-select-trigger span { font-size:8px; }
+.composer-footer-controls .reasoning-effort-picker .mac-select-trigger { width:auto; min-width:max-content; gap:2px; padding:0 2px; color:#c5bcff; font-size:9px; white-space:nowrap; }
+.composer-footer-controls .reasoning-effort-picker .mac-select-trigger span { overflow:visible; text-overflow:clip; }
+.composer-footer-controls .mode-picker>svg,
+.composer-footer-controls .permission-picker>svg,
+.composer-footer-controls .thinking-picker>svg { width:11px; height:11px; }
+.composer-footer-controls .mac-select.open .mac-select-trigger { box-shadow:none; }
+.composer-footer-controls .model-picker { min-width:150px; padding:0 3px 0 8px; }
+.composer-footer-controls .model-refresh { width:26px; height:26px; border:0; border-radius:6px; background:transparent; }
+.composer-footer-controls .model-refresh:hover { background:rgba(255,255,255,.1); }
+
+/* Compact chat can shrink without forcing the workspace offscreen. */
+.chat-column, .chat-panel, .chat-scroll-region, .message-list, .message-card, .message-body,
+.assistant-content-wrap, .agent-execution-stream, .agent-timeline, .agent-step-card, .agent-step-content, .agent-step-fold,
+.composer-wrap, .composer, .composer-footer-controls { min-width:0 !important; max-width:100%; }
+.agent-step-card summary, .agent-operation-block summary { min-width:0; overflow:hidden; }
+.agent-step-card summary span, .agent-operation-block summary span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.message-body, .agent-step-content, .thinking-markdown { overflow-wrap:anywhere; word-break:break-word; }
+.message-card.assistant .message-body { display:flex; min-width:0; flex-direction:column; }
+.assistant-message-footer { flex:none; align-self:stretch; margin-top:10px; }
+.composer-footer-controls { overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.composer-footer-controls::-webkit-scrollbar { display:none; }
+.composer-footer-controls .model-picker { min-width:105px; }
+
+/* Fully custom calendar; Chromium's Windows date popup is not used. */
+.mac-date-picker { position:relative; min-width:150px; }
+.mac-date-trigger { display:flex; width:100%; height:29px; align-items:center; justify-content:space-between; gap:10px; padding:0 9px; border:1px solid rgba(255,255,255,.11); border-radius:7px; background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.065)); box-shadow:inset 0 1px rgba(255,255,255,.075),0 1px 2px rgba(0,0,0,.22); color:var(--mac-label); }
+.mac-date-trigger svg { color:var(--mac-secondary); }
+.mac-calendar-popover { position:absolute; top:calc(100% + 3px); left:0; z-index:11000; width:246px; padding:9px; border:1px solid rgba(255,255,255,.16); border-radius:12px; background:rgba(48,52,64,.95); box-shadow:0 24px 58px rgba(0,0,0,.62),inset 0 1px rgba(255,255,255,.11); backdrop-filter:blur(46px) saturate(185%); }
+.mac-calendar-popover>header { display:grid; grid-template-columns:28px 1fr 28px; align-items:center; margin-bottom:7px; }
+.mac-calendar-popover>header strong { text-align:center; font-size:12px; }
+.mac-calendar-popover>header button, .mac-calendar-popover>footer button { height:26px; border:0; border-radius:6px; background:transparent; color:var(--mac-secondary); }
+.mac-calendar-popover>header button:hover, .mac-calendar-popover>footer button:hover { background:rgba(255,255,255,.1); color:#fff; }
+.mac-calendar-weekdays, .mac-calendar-days { display:grid; grid-template-columns:repeat(7,1fr); gap:2px; }
+.mac-calendar-weekdays span { padding:3px 0 5px; color:var(--mac-tertiary); font-size:10px; font-weight:600; text-align:center; }
+.mac-calendar-days button, .mac-calendar-days i { display:grid; width:28px; height:28px; place-items:center; border:0; border-radius:50%; background:transparent; color:var(--mac-label); font-size:11px; font-style:normal; }
+.mac-calendar-days button:hover { background:rgba(255,255,255,.11); }
+.mac-calendar-days button.today { box-shadow:inset 0 0 0 1px rgba(10,132,255,.75); color:#8cc8ff; }
+.mac-calendar-days button.selected { background:var(--mac-blue); box-shadow:none; color:#fff; }
+.mac-calendar-popover>footer { display:flex; justify-content:flex-end; margin-top:6px; padding-top:6px; border-top:1px solid rgba(255,255,255,.08); }
+.mac-calendar-popover>footer button { color:#64b5ff; }
+
+/* ChatGPT-inspired neutral dark application chrome.
+   Monaco/editor content keeps its own independent theme and is intentionally not targeted. */
+:root {
+  --mac-window:#080808;
+  --mac-content:#0e0e0e;
+  --mac-sidebar:#0a0a0a;
+  --mac-toolbar:#151515;
+  --mac-raised:#242424;
+  --mac-fill:rgba(255,255,255,.07);
+  --mac-fill-hover:rgba(255,255,255,.11);
+  --mac-line:rgba(255,255,255,.09);
+  --mac-label:rgba(255,255,255,.92);
+  --mac-secondary:rgba(255,255,255,.66);
+  --mac-tertiary:rgba(255,255,255,.4);
+  --mac-blue:#e8e8e8;
+  --mac-cyan:#d7d7d7;
+  --mac-purple:#a8a8a8;
+  --bg:#0e0e0e;
+  --bg-soft:#151515;
+  --panel:#171717;
+  --panel-2:#202020;
+  --panel-3:#292929;
+  --line:rgba(255,255,255,.09);
+  --line-soft:rgba(255,255,255,.055);
+  --text:rgba(255,255,255,.92);
+  --muted:rgba(255,255,255,.62);
+  --faint:rgba(255,255,255,.38);
+  --accent:#e8e8e8;
+  --accent-2:#cfcfcf;
+  --accent-soft:rgba(255,255,255,.1);
+  --cyan:#d7d7d7;
+}
+
+html, body, #root { background:#080808; }
+body::before { background:#080808; filter:none; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  box-shadow:0 0 0 2px rgba(255,255,255,.24) !important;
+}
+::selection { background:rgba(255,255,255,.2); color:#fff; }
+
+.app-shell { background:#0a0a0a; box-shadow:inset 0 0 0 1px rgba(255,255,255,.045); }
+.titlebar { border-bottom-color:rgba(255,255,255,.065); background:#111; box-shadow:0 1px 0 rgba(0,0,0,.55); backdrop-filter:none; }
+.brand-glyph, .about-logo {
+  border-color:rgba(255,255,255,.14);
+  background:linear-gradient(180deg,#303030,#1d1d1d);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 8px 22px rgba(0,0,0,.36);
+  color:#f4f4f4;
+}
+.titlebar-about:hover { background:#242424; }
+
+.navigation-shell { background:#0a0a0a; backdrop-filter:none; }
+.navigation-shell .activity-bar { border-right-color:rgba(255,255,255,.055); background:#080808; }
+.navigation-shell .left-panel, .project-sidebar, .search-panel { background:#0a0a0a; }
+.project-sidebar-head, .navigation-shell .panel-header { border-bottom-color:rgba(255,255,255,.055); background:#0e0e0e; }
+.activity-button:hover { background:#1c1c1c; }
+.activity-button.active { background:#292929; box-shadow:none; color:#f2f2f2; }
+.activity-button.active::before { background:#dedede; }
+.tree-row:hover, .session-row-main:hover, .search-result:hover { background:#202020; color:#f2f2f2; }
+.navigation-shell .tree-row.selected,
+.session-row-main.active { background:#292929; color:#f2f2f2; }
+.navigation-shell .workspace-root-node.cwd>.tree-group>.tree-row:first-child { background:transparent; color:#f2f2f2; }
+.navigation-shell .tree-row.selected::before { background:#d8d8d8; }
+.activity-logo, .tree-row.directory>svg:nth-child(2) { color:#a7a7a7; }
+.session-row.active,
+.session-row:hover { border-color:transparent; background:transparent; box-shadow:none; }
+.session-row.active .session-row-main,
+.session-row:hover .session-row-main { color:#4cd964; background:transparent; }
+.chat-minimap-list > button:hover,
+.chat-minimap-list > button.hovered,
+.chat-minimap-list > button.current { border-color:transparent; background:transparent; }
+.chat-minimap-list > button:hover .chat-minimap-message strong,
+.chat-minimap-list > button.hovered .chat-minimap-message strong,
+.chat-minimap-list > button.current .chat-minimap-message strong { color:#4cd964; }
+.chat-minimap-list > button.current .chat-minimap-number { background:transparent; color:#4cd964; }
+.project-open-empty, .skills-empty, .image-settings-empty, .token-chart-empty { background:#151515; box-shadow:inset 0 1px rgba(255,255,255,.035); }
+
+.chat-column { border-left-color:rgba(255,255,255,.055); background:#101010; box-shadow:none; backdrop-filter:none; }
+.chat-header { border-bottom-color:rgba(255,255,255,.065); background:#151515; box-shadow:none; backdrop-filter:none; }
+.chat-scroll-region { background: transparent; }
+.message-avatar { border-color:rgba(255,255,255,.1); background:#202020; box-shadow:none; color:rgba(255,255,255,.7); }
+.message-card.assistant .message-avatar { border-color:rgba(255,255,255,.1); background:#202020; color:rgba(255,255,255,.72); }
+.message-card.user .message-body { border-color:rgba(255,255,255,.08); background:#292929; box-shadow:none; }
+.thinking-preview, .agent-step-card.thinking {
+  border-color:rgba(255,255,255,.075);
+  /* 思考卡不再自带灰底：透明继承聊天列底色。 */
+  background:transparent;
+  box-shadow:none;
+}
+.inline-approval-card, .generated-image-block, .code-run-result, .file-run-output {
+  border-color:rgba(255,255,255,.075);
+  background:#161616;
+  box-shadow:none;
+}
+.agent-step-card.operation.running, .agent-step-card.operation.waiting, .agent-step-card.task.in_progress { border-color:rgba(255,255,255,.13); }
+.agent-step-card>header>i, .agent-step-card>summary>i, .response-timer.running { color:#d8d8d8; }
+.markdown-preview blockquote, .message-body blockquote { border-left-color:#777; background:rgba(255,255,255,.045); }
+.markdown-preview :not(pre)>code, .message-body :not(pre)>code { background:#232323; color:#e1e1e1; }
+.selection-chip, .attachment-chip, .image-attachment-chip, .cwd-badge { border-color:rgba(255,255,255,.1); background:#242424; color:#d6d6d6; }
+.chat-minimap-panel, .scroll-to-bottom-button, .task-progress-orb { border-color:rgba(255,255,255,.11); background:#262626; box-shadow:0 10px 28px rgba(0,0,0,.4); }
+.task-progress-orb .value { stroke:#d6d6d6; }
+.task-progress-popover article.in_progress { background:#252525; color:#f0f0f0; }
+.task-progress-popover article i { color:#d6d6d6; }
+.thinking-markdown strong, .thinking-markdown code { color:#dedede; }
+.thinking-markdown code { background:#242424; }
+.agent-task-items>div>i { color:#bdbdbd; }
+.context-meter { background:#292929; }
+.context-meter i { background:#cfcfcf; }
+.context-ring-arc { stroke:#d2d2d2; }
+.scroll-to-bottom-button:hover { border-color:rgba(255,255,255,.18); background:#303030; color:#fff; }
+
+.composer-wrap { border-top-color:rgba(255,255,255,.055); background:#101010; backdrop-filter:none; }
+.composer { border-color:rgba(255,255,255,.11); background:#242424; box-shadow:0 10px 28px rgba(0,0,0,.32); backdrop-filter:none; }
+.composer:focus-within, .composer-wrap.mode-agent .composer:focus-within { border-color:rgba(255,255,255,.34); box-shadow:0 0 0 2px rgba(255,255,255,.09),0 12px 30px rgba(0,0,0,.36); }
+.composer-wrap.dragging { box-shadow:inset 0 0 0 2px rgba(255,255,255,.22); }
+.composer-wrap.mode-chat .composer,
+.composer-wrap.mode-agent .composer,
+.composer-wrap.mode-image .composer { border-color:rgba(255,255,255,.11); background:#242424; box-shadow:0 10px 28px rgba(0,0,0,.32); }
+.composer-wrap.mode-chat .composer:focus-within,
+.composer-wrap.mode-agent .composer:focus-within,
+.composer-wrap.mode-image .composer:focus-within { border-color:rgba(255,255,255,.34); box-shadow:0 0 0 2px rgba(255,255,255,.09),0 12px 30px rgba(0,0,0,.36); }
+.composer-wrap.mode-chat .composer-mode-indicator,
+.composer-wrap.mode-agent .composer-mode-indicator,
+.composer-wrap.mode-image .composer-mode-indicator,
+.composer-wrap.mode-chat .composer-tool.active,
+.composer-wrap.mode-agent .composer-tool.active { color:#4cd964; }
+.composer-wrap.mode-chat .send-button:not(.stop),
+.composer-wrap.mode-agent .send-button:not(.stop),
+.composer-wrap.mode-image .send-button:not(.stop) { border-color:#ececec; background:#ececec; color:#111; }
+.composer-tool:hover { color:#f1f1f1; }
+.composer-tool.active { color:#4cd964; }
+.composer-footer-controls .mode-picker,
+.composer-footer-controls .permission-picker,
+.composer-footer-controls .thinking-picker,
+.composer-footer-controls .reasoning-effort-picker,
+.composer-footer-controls .model-picker,
+.composer-footer-controls .creation-confirm-toggle { background:transparent; }
+.composer-footer-controls .mode-picker .mac-select-trigger { background:transparent; color:#4cd964; }
+.composer-footer-controls .reasoning-effort-picker .mac-select-trigger { color:#d1d1d1; }
+.composer-footer-controls .mode-picker:hover,
+.composer-footer-controls .permission-picker:hover,
+.composer-footer-controls .thinking-picker:hover,
+.composer-footer-controls .reasoning-effort-picker:hover,
+.composer-footer-controls .model-picker:hover,
+.composer-footer-controls .creation-confirm-toggle:hover { background:#242424; }
+
+.session-current, .model-picker, .permission-picker, .thinking-picker, .mode-picker,
+.toolbar-button, .icon-button, .secondary-button, .ghost-button, .primary-small {
+  border-color:rgba(255,255,255,.09);
+  background:#202020;
+  box-shadow:none;
+}
+.session-current:hover, .model-picker:hover, .permission-picker:hover, .thinking-picker:hover,
+.toolbar-button:hover, .icon-button:hover, .secondary-button:hover, .ghost-button:hover, .primary-small:hover { border-color:rgba(255,255,255,.13); background:#292929; }
+.primary-button, .primary, .send-button:not(.stop) { border-color:#ececec; background:#ececec; box-shadow:none; color:#111; }
+.primary-button:hover, .primary:hover, .send-button:not(.stop):hover { background:#fff; }
+
+.session-popover, .project-context-menu, .editor-tab-context, .mention-popup, .image-context-menu,
+.task-progress-popover, .image-queue-panel, .composer-skill-menu, .mac-select-menu, .mac-calendar-popover {
+  border-color:rgba(255,255,255,.11);
+  background:#242424;
+  box-shadow:0 18px 48px rgba(0,0,0,.62),inset 0 1px rgba(255,255,255,.05);
+  backdrop-filter:none;
+}
+.mac-select.open .mac-select-trigger { border-color:rgba(255,255,255,.24); box-shadow:0 0 0 2px rgba(255,255,255,.08); }
+.mac-select-group>button:hover, .project-context-menu button:hover, .editor-tab-context button:hover, .image-context-menu button:hover { background:#343434; }
+.composer-skill-menu>button.selected { background:#343434; color:#f1f1f1; }
+
+.settings-modal-backdrop, .image-settings-backdrop, .about-modal-backdrop, .token-chart-overlay, .agent-approval-backdrop { background:rgba(0,0,0,.72); backdrop-filter:blur(10px); }
+.settings-modal, .image-settings-dialog, .about-modal, .token-chart-modal, .agent-approval-dialog, .skill-editor {
+  border-color:rgba(255,255,255,.1);
+  background:#171717;
+  box-shadow:0 28px 90px rgba(0,0,0,.72),inset 0 1px rgba(255,255,255,.045);
+}
+.settings-modal>.panel-header, .image-settings-dialog>header, .token-chart-header, .skill-editor>header { border-bottom-color:rgba(255,255,255,.07); background:#1b1b1b; }
+.settings-modal .settings-content, .image-settings-content, .token-chart-content { background:#121212; }
+.settings-group, .image-settings-card, .token-chart-summary article, .remote-config-card, .active-model-card,
+.token-model-row, .token-call-row, .token-calendar, .token-call-detail { border-color:rgba(255,255,255,.075); background:#1d1d1d; box-shadow:none; }
+.settings-group:hover, .image-settings-card:hover, .skill-item:hover, .token-model-row:hover, .token-call-row:hover { border-color:rgba(255,255,255,.12); background:#222; }
+.field-label input:focus, .field-label textarea:focus, .field-label select:focus, .instructions-editor:focus,
+.image-settings-field input:focus, .image-settings-field select:focus { border-color:rgba(255,255,255,.28); box-shadow:0 0 0 2px rgba(255,255,255,.08); }
+.settings-link-button, .markdown-preview a, .mac-calendar-popover>footer button { color:#d4d4d4; }
+
+.token-model-bar .input, .token-chart-legend i.input { background:#d2d2d2; }
+.token-model-bar .output, .token-chart-legend i.output { background:#777; }
+.token-days>button.used { border-color:rgba(255,255,255,calc(.1 + var(--heat)*.22)); background:rgba(255,255,255,calc(.035 + var(--heat)*.15)); }
+.token-days>button.selected { box-shadow:inset 0 0 0 2px #d5d5d5; }
+.mac-calendar-days button.today { box-shadow:inset 0 0 0 1px rgba(255,255,255,.42); color:#e0e0e0; }
+.mac-calendar-days button.selected { background:#e2e2e2; color:#111; }
+.image-queue-badge { border-color:rgba(255,255,255,.12); background:#252525; color:#d8d8d8; }
+input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
+
+.statusbar { border-top-color:rgba(255,255,255,.055); background:#0b0b0b; }
+.terminal-panel, .xterm-host, .file-run-output { background:#0b0b0b; }
+
+@media (max-width:1180px) {
+  .titlebar-workspace, .status-center { display:none; }
+  .settings-modal-backdrop, .image-settings-backdrop, .about-modal-backdrop, .token-chart-overlay, .skill-editor-overlay { padding:16px; }
+}
+@media (prefers-reduced-transparency:reduce) {
+  .titlebar, .navigation-shell, .chat-column, .chat-header, .workspace-toolbar, .composer,
+  .settings-modal, .image-settings-dialog, .about-modal, .token-chart-modal, .skill-editor,
+  .session-popover, .project-context-menu, .editor-tab-context { backdrop-filter:none; }
+}
+
+/* Chat surface behavior: content owns its natural height; the conversation is the only scroller. */
+.agent-step-card > p,
+.agent-step-content,
+.agent-step-card .thinking-markdown,
+.agent-step-detail,
+.agent-operation-detail {
+  max-height: none !important;
+  overflow: visible !important;
+  scrollbar-gutter: auto !important;
+  overscroll-behavior: auto !important;
+}
+
+.agent-step-card pre,
+.agent-step-detail pre,
+.agent-operation-detail pre,
+.thinking-markdown pre {
+  max-height: none !important;
+  overflow: visible !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Inputs keep one stable surface on hover/focus; Monaco remains intentionally outside this scope. */
+.composer,
+.composer:hover,
+.composer:focus-within,
+.composer-wrap.mode-chat .composer,
+.composer-wrap.mode-chat .composer:hover,
+.composer-wrap.mode-chat .composer:focus-within,
+.composer-wrap.mode-agent .composer,
+.composer-wrap.mode-agent .composer:hover,
+.composer-wrap.mode-agent .composer:focus-within,
+.composer-wrap.mode-image .composer,
+.composer-wrap.mode-image .composer:hover,
+.composer-wrap.mode-image .composer:focus-within {
+  border-color: rgba(255,255,255,.11) !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+.field-label input,
+.field-label select,
+.field-label textarea,
+.prompt-create input,
+.prompt-create textarea,
+.mcp-tool textarea,
+.instructions-editor,
+.image-settings-field input,
+.image-settings-field select,
+.session-search,
+.search-box,
+.tree-rename-input,
+.token-chart-date-filter input,
+.mac-select-trigger,
+.mac-date-trigger {
+  transition: none !important;
+}
+
+.field-label input:hover,
+.field-label input:focus,
+.field-label select:hover,
+.field-label select:focus,
+.field-label textarea:hover,
+.field-label textarea:focus,
+.prompt-create input:hover,
+.prompt-create input:focus,
+.prompt-create textarea:hover,
+.prompt-create textarea:focus,
+.mcp-tool textarea:hover,
+.mcp-tool textarea:focus,
+.instructions-editor:hover,
+.instructions-editor:focus,
+.image-settings-field input:hover,
+.image-settings-field input:focus,
+.image-settings-field select:hover,
+.image-settings-field select:focus,
+.session-search:hover,
+.session-search:focus-within,
+.search-box:hover,
+.search-box:focus-within,
+.tree-rename-input:hover,
+.tree-rename-input:focus,
+.token-chart-date-filter input:hover,
+.token-chart-date-filter input:focus,
+.mac-select.open .mac-select-trigger,
+.mac-select-trigger:hover,
+.mac-select-trigger:focus-visible,
+.mac-date-trigger:hover,
+.mac-date-trigger:focus-visible {
+  border-color: rgba(255,255,255,.11) !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Composer rows share one baseline and one compact control height. */
+.composer-tools,
+.composer-footer-controls {
+  box-sizing: border-box;
+  min-height: 32px;
+  height: 32px;
+  align-items: center !important;
+  padding: 0 4px !important;
+}
+
+.composer-tools > *,
+.composer-footer-controls > * {
+  align-self: center;
+}
+
+.composer-tool,
+.agent-scope,
+.image-settings-trigger,
+.image-queue-badge,
+.composer-footer-controls .mode-picker,
+.composer-footer-controls .permission-picker,
+.composer-footer-controls .thinking-picker,
+.composer-footer-controls .reasoning-effort-picker,
+.composer-footer-controls .model-picker,
+.composer-footer-controls .creation-confirm-toggle,
+.composer-footer-controls .model-refresh,
+.composer-footer-controls .mac-select-trigger {
+  box-sizing: border-box;
+  min-height: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-tools .context-ring {
+  width: 26px;
+  height: 26px;
+  align-self: center;
+}
+
+.composer-footer-controls .mac-select-trigger {
+  font-size:11px;
+}
+
+/* App-wide dialogs always cover chat-header popovers; controls inside dialogs stay above the dialog. */
+.settings-modal-backdrop,
+.image-settings-backdrop,
+.about-modal-backdrop,
+.token-chart-overlay,
+.agent-approval-backdrop,
+.skill-editor-overlay {
+  z-index: 5000 !important;
+}
+
+.settings-modal .mac-select-menu,
+.image-settings-dialog .mac-select-menu,
+.token-chart-modal .mac-select-menu,
+.skill-editor .mac-select-menu {
+  z-index: 5100 !important;
+}
+
+/* About panel uses the same neutral charcoal surfaces as the rest of the app. */
+.about-modal dl {
+  border-color: rgba(255,255,255,.085) !important;
+  background: rgba(255,255,255,.065) !important;
+}
+
+.about-modal dl > div {
+  border-bottom-color: rgba(255,255,255,.065) !important;
+  background: #1d1d1d !important;
+}
+
+.about-modal dt { color: rgba(255,255,255,.52) !important; }
+.about-modal dd { color: rgba(255,255,255,.86) !important; }
+
+/* Model module: one list for cloud, custom and locally discovered models. */
+.model-list { display:grid; gap:7px; }
+.model-row {
+  grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:9px;
+  padding:8px 10px; border:1px solid rgba(255,255,255,.075); border-radius:10px;
+  background:#1d1d1d; cursor:pointer;
+}
+.model-row:hover { border-color:rgba(255,255,255,.14); background:#232323; }
+.model-row.active { border-color:rgba(255,255,255,.3); background:#252525; }
+.model-info { display:grid; min-width:0; gap:2px; }
+.model-info strong { color:var(--mac-label); font-size:12px; font-weight:600; }
+.model-info small { overflow:hidden; color:var(--mac-tertiary); font-size:9px; text-overflow:ellipsis; white-space:nowrap; }
+.model-row-actions { display:flex; align-items:center; gap:8px; }
+.model-current { color:#79d99a; font-size:9px; }
+.model-list-hint { display:flex; align-items:center; gap:6px; margin-bottom:7px; color:var(--mac-tertiary); font-size:9px; }
+.skill-editor.model-dialog { width:min(360px,100%); }
+.model-dialog > .secondary-button { align-self:flex-start; }
+.model-dialog-note { color:var(--mac-tertiary); font-size:9px; line-height:1.5; }
+.model-dialog-error {
+  padding:7px 8px; border:1px solid rgba(255,105,97,.34); border-radius:8px;
+  background:rgba(255,105,97,.09); color:#ff8f88; font-size:10px; line-height:1.5;
+}
+
+/* Final input-state guard: interaction never changes geometry or adds a focus halo.
+   Monaco owns its own input surface and is intentionally excluded. */
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select
+):not(.inputarea),
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select
+):not(.inputarea):hover,
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select
+):not(.inputarea):focus,
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select
+):not(.inputarea):focus-visible,
+:where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  textarea,
+  select
+):not(.inputarea):active {
+  border-width: 1px !important;
+  outline: none !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+.composer,
+.composer:hover,
+.composer:focus,
+.composer:focus-within,
+.composer:active,
+.composer-wrap.mode-chat .composer,
+.composer-wrap.mode-chat .composer:hover,
+.composer-wrap.mode-chat .composer:focus-within,
+.composer-wrap.mode-agent .composer,
+.composer-wrap.mode-agent .composer:hover,
+.composer-wrap.mode-agent .composer:focus-within,
+.composer-wrap.mode-image .composer,
+.composer-wrap.mode-image .composer:hover,
+.composer-wrap.mode-image .composer:focus-within {
+  border: 1px solid rgba(255,255,255,.11) !important;
+  outline: none !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+.token-days > button.selected {
+  border-width: 1px !important;
+  border-color: rgba(255,255,255,.2) !important;
+  box-shadow: 0 5px 14px rgba(0,0,0,.34) !important;
+}

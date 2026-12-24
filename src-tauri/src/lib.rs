@@ -1,0 +1,173 @@
+// Lyra Tauri 版入口：状态管理、命令注册、local-file 协议、单实例与窗口控制。
+mod agent;
+mod app;
+mod chat;
+mod commands;
+mod comfy;
+mod credentials;
+mod files;
+mod image;
+mod images;
+mod llm;
+mod mcp;
+mod models;
+mod paper_cache;
+mod repetition;
+mod skills;
+mod state;
+mod storage;
+mod terminal;
+mod tools;
+mod web_tools;
+
+use serde_json::json;
+use tauri::Manager;
+
+use state::AppState;
+
+// —— local-file 协议：渲染层 <img src="local-file:///C:/..."> 的磁盘读取 ——
+
+fn handle_local_file(uri: &str) -> Result<Vec<u8>, String> {
+    let path = images::resolve_local_file_uri(uri)?;
+    std::fs::read(&path).map_err(|error| format!("{}：{error}", path.display()))
+}
+
+// —— 启动 ——
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                // 第二实例携带的路径转交主实例：文件路径进待取队列并推送事件。
+                let paths: Vec<String> = argv
+                    .iter()
+                    .skip(1)
+                    .filter(|arg| !arg.is_empty() && !arg.starts_with('-'))
+                    .filter(|arg| std::path::Path::new(arg).is_file())
+                    .cloned()
+                    .collect();
+                if paths.is_empty() {
+                    return;
+                }
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.pending_open_paths.lock().unwrap().extend(paths.iter().cloned());
+                }
+                state::emit_event(app, "app:openPaths", json!(paths));
+            }),
+        )
+        .register_uri_scheme_protocol("local-file", |_app, request| {
+            let uri = request.uri().to_string();
+            match handle_local_file(&uri) {
+                Ok(bytes) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", images::mime_for_path(std::path::Path::new(&uri)))
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(bytes)
+                    .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(Vec::new()).unwrap()),
+                Err(_) => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(Vec::new())
+                    .unwrap(),
+            }
+        })
+        .setup(|app| {
+            let app_data_dir = app.path().app_data_dir()?.to_path_buf();
+            std::fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
+            let app_state = AppState::new(app_data_dir);
+            // MCP 管理器与图片队列共享状态。
+            let manager = std::sync::Arc::new(mcp::McpManager::new(
+                app.handle().clone(),
+                app_state.mcp_config_path.clone(),
+            ));
+            *app_state.mcp.lock().unwrap() = Some(manager);
+            image::set_shared_state(app_state.clone());
+            app.manage(app_state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // 应用与窗口
+            app::app_get_version,
+            app::app_take_open_paths,
+            app::app_open_external,
+            app::window_minimize,
+            app::window_toggle_maximize,
+            app::window_close,
+            // 持久化与会话
+            storage::persistence_get,
+            storage::persistence_set,
+            storage::persistence_remove,
+            storage::persistence_flush,
+            storage::conversations_upsert_metadata,
+            storage::conversations_upsert_message,
+            storage::conversations_delete,
+            storage::app_open_conversation_cache,
+            // 工作区与文件
+            files::workspace_open,
+            files::workspace_tree,
+            files::workspace_rename,
+            files::workspace_watch,
+            files::workspace_unwatch,
+            files::files_read,
+            files::files_read_detailed,
+            files::files_write,
+            files::files_search,
+            files::files_rename,
+            files::files_delete,
+            files::files_create,
+            files::files_duplicate,
+            files::files_copy_to_directory,
+            files::files_move_to_directory,
+            files::files_reveal,
+            files::files_open_external,
+            // 模型与凭据
+            models::model_discover,
+            models::model_context,
+            models::model_check_online,
+            credentials::credentials_get_model_api_key,
+            credentials::credentials_set_model_api_key,
+            // Skill 与图片文件
+            skills::skills_import,
+            images::images_open,
+            images::images_reveal,
+            images::images_save_as,
+            // ComfyUI 与图片生成
+            comfy::comfy_discover_workflows,
+            comfy::comfy_inspect,
+            comfy::comfy_free,
+            image::image_start,
+            image::image_stop,
+            // Chat / Agent
+            chat::chat_start,
+            chat::chat_stop,
+            chat::chat_interrupt_repetition,
+            agent::agent_start,
+            agent::agent_guide,
+            agent::agent_user_file_edit,
+            agent::agent_stop,
+            agent::agent_sessions,
+            agent::agent_replay,
+            agent::agent_interrupt_repetition,
+            agent::agent_approve,
+            // 命令与终端
+            commands::command_run,
+            commands::command_stop,
+            commands::code_run,
+            terminal::terminal_create,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
+            // MCP
+            mcp::mcp_list,
+            mcp::mcp_save,
+            mcp::mcp_delete,
+            mcp::mcp_connect,
+            mcp::mcp_disconnect,
+            mcp::mcp_restart,
+            mcp::mcp_call,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Lyra 启动失败");
+}

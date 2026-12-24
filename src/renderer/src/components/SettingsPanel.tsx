@@ -1,0 +1,1463 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  BarChart3,
+  Bot,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  FileInput,
+  Image as ImageIcon,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Save,
+  Trash2,
+  Wrench,
+  X
+} from 'lucide-react'
+import type {
+  ComfyWorkflowInspection,
+  ModelConfig,
+  ModelOption,
+  SkillDefinition,
+  TokenUsageRecord
+} from '../../../shared/types'
+import { defaultModelParams, useAppStore } from '../store'
+import { MacDatePicker } from './MacDatePicker'
+import { MacSelect } from './MacSelect'
+import McpPanel from './McpPanel'
+
+const uid = (): string => crypto.randomUUID()
+
+/** 小弹框里的模型配置草稿，仅用于自定义 OpenAI 兼容服务。 */
+type ModelDialogDraft = {
+  baseUrl: string
+  model: string
+  apiKey: string
+}
+
+type ModelRow = {
+  key: string
+  kind: 'local' | 'custom'
+  name: string
+  subtitle: string
+  online: boolean
+  active: boolean
+  connectionId?: string
+  option?: ModelOption
+}
+
+/** 「模型参数」滑条字段定义；key 对应 ModelSamplingParams 的字段名。 */
+type ModelParamFieldDef = {
+  key:
+    | 'temperature'
+    | 'topP'
+    | 'topK'
+    | 'repeatPenalty'
+    | 'presencePenalty'
+    | 'dryMultiplier'
+    | 'dryBase'
+    | 'dryAllowedLength'
+    | 'dryPenaltyLastN'
+  label: string
+  min: number
+  max: number
+  step: number
+  fallback: number
+  hint: string
+}
+
+function formatTokens(value: number): string {
+  const formatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
+  if (value >= 100_000_000) return `${formatter.format(value / 100_000_000)}亿`
+  if (value >= 10_000) return `${formatter.format(value / 10_000)}万`
+  return value.toLocaleString()
+}
+
+function TokenCalendar({
+  records,
+  onOpenDay
+}: {
+  records: TokenUsageRecord[]
+  onOpenDay: (day: string) => void
+}): React.JSX.Element {
+  const [month, setMonth] = useState(() => {
+    const today = new Date()
+    return new Date(today.getFullYear(), today.getMonth(), 1)
+  })
+  const [selectedDay, setSelectedDay] = useState('')
+  const year = month.getFullYear()
+  const monthIndex = month.getMonth()
+  const days = new Date(year, monthIndex + 1, 0).getDate()
+  const leading = new Date(year, monthIndex, 1).getDay()
+  const keyFor = (day: number): string =>
+    `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const daily = new Map<string, TokenUsageRecord[]>()
+  records.forEach((record) => {
+    const date = new Date(record.timestamp)
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    daily.set(key, [...(daily.get(key) ?? []), record])
+  })
+  const totals = Array.from({ length: days }, (_, index) => {
+    const items = daily.get(keyFor(index + 1)) ?? []
+    return items.reduce((sum, item) => sum + item.totalTokens, 0)
+  })
+  const monthTotal = totals.reduce((sum, value) => sum + value, 0)
+  const monthCalls = Array.from({ length: days }, (_, index) =>
+    (daily.get(keyFor(index + 1)) ?? []).length
+  ).reduce((sum, value) => sum + value, 0)
+  const maxDaily = Math.max(1, ...totals)
+  const selectedRecords = selectedDay ? daily.get(selectedDay) ?? [] : []
+  const selectedPrompt = selectedRecords.reduce((sum, item) => sum + item.promptTokens, 0)
+  const selectedCompletion = selectedRecords.reduce((sum, item) => sum + item.completionTokens, 0)
+
+  return (
+    <div className="token-calendar">
+      <header>
+        <button
+          className="icon-button"
+          onClick={() => setMonth(new Date(year, monthIndex - 1, 1))}
+        >
+          <ChevronLeft size={14} />
+        </button>
+        <div>
+          <strong>
+            {year} 年 {monthIndex + 1} 月
+          </strong>
+          <span>月累计 {formatTokens(monthTotal)} Token · {monthCalls} 次调用</span>
+        </div>
+        <button
+          className="icon-button"
+          onClick={() => setMonth(new Date(year, monthIndex + 1, 1))}
+        >
+          <ChevronRight size={14} />
+        </button>
+      </header>
+      <div className="token-weekdays">
+        {'日一二三四五六'.split('').map((day) => (
+          <span key={day}>{day}</span>
+        ))}
+      </div>
+      <div className="token-days">
+        {Array.from({ length: leading }, (_, index) => (
+          <i key={`empty-${index}`} />
+        ))}
+        {Array.from({ length: days }, (_, index) => {
+          const day = index + 1
+          const key = keyFor(day)
+          const total = totals[index]
+          const intensity = total ? Math.max(0.18, total / maxDaily) : 0
+          return (
+            <button
+              key={key}
+              className={`${total ? 'used' : ''} ${selectedDay === key ? 'selected' : ''}`}
+              style={{ '--heat': intensity } as React.CSSProperties}
+              onClick={() => setSelectedDay(key)}
+              onDoubleClick={() => {
+                setSelectedDay(key)
+                onOpenDay(key)
+              }}
+              title={`${key} · ${formatTokens(total)} Token`}
+            >
+              <span>{day}</span>
+              <small>{total ? formatTokens(total) : ''}</small>
+            </button>
+          )
+        })}
+      </div>
+      <div className="token-calendar-detail">
+        {selectedDay ? (
+          <>
+            <strong>{selectedDay}</strong>
+            <span>{selectedRecords.length} 次调用</span>
+            <span>输入 {formatTokens(selectedPrompt)}</span>
+            <span>输出 {formatTokens(selectedCompletion)}</span>
+          </>
+        ) : (
+          <span>点击日期查看输入与输出明细</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+type TokenChartRange = 'all' | 'day' | '30d' | 'month' | 'custom'
+
+function localDateKey(value: Date): string {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+}
+
+function dateBoundary(value: string, endOfDay = false): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return endOfDay ? Number.MAX_SAFE_INTEGER : 0
+  const [year, month, day] = value.split('-').map(Number)
+  return endOfDay
+    ? new Date(year, month - 1, day, 23, 59, 59, 999).getTime()
+    : new Date(year, month - 1, day).getTime()
+}
+
+function TokenModelChartModal({
+  records,
+  initialDay,
+  onClose
+}: {
+  records: TokenUsageRecord[]
+  initialDay?: string
+  onClose: () => void
+}): React.JSX.Element {
+  const [range, setRange] = useState<TokenChartRange>(initialDay ? 'day' : 'all')
+  const today = new Date()
+  const todayKey = localDateKey(today)
+  const [selectedDay, setSelectedDay] = useState(initialDay || todayKey)
+  const [rangeStart, setRangeStart] = useState(
+    localDateKey(new Date(today.getFullYear(), today.getMonth(), 1))
+  )
+  const [rangeEnd, setRangeEnd] = useState(todayKey)
+  const [selectedModelKey, setSelectedModelKey] = useState('')
+  const [detailPage, setDetailPage] = useState(1)
+  const summary = useMemo(() => {
+    const now = new Date()
+    let startAt = 0
+    let endAt = Number.MAX_SAFE_INTEGER
+    if (range === 'day') {
+      startAt = dateBoundary(selectedDay)
+      endAt = dateBoundary(selectedDay, true)
+    } else if (range === '30d') {
+      startAt = Date.now() - 30 * 24 * 60 * 60 * 1000
+    } else if (range === 'month') {
+      startAt = new Date(now.getFullYear(), now.getMonth(), 1).getTime()
+    } else if (range === 'custom') {
+      const first = dateBoundary(rangeStart)
+      const last = dateBoundary(rangeEnd, true)
+      startAt = Math.min(first, dateBoundary(rangeEnd))
+      endAt = Math.max(dateBoundary(rangeStart, true), last)
+    }
+    const groups = new Map<
+      string,
+      {
+        key: string
+        model: string
+        provider: string
+        promptTokens: number
+        cachedPromptTokens: number
+        completionTokens: number
+        totalTokens: number
+        calls: number
+        timedCompletionTokens: number
+        generationDurationMs: number
+        records: TokenUsageRecord[]
+      }
+    >()
+    records
+      .filter((record) => record.timestamp >= startAt && record.timestamp <= endAt)
+      .forEach((record) => {
+        const modelName = record.model?.trim() || '未命名模型'
+        const key = `${record.provider}:${modelName}`
+        const current = groups.get(key) ?? {
+          key,
+          model: modelName,
+          provider: record.provider,
+          promptTokens: 0,
+          cachedPromptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          calls: 0,
+          timedCompletionTokens: 0,
+          generationDurationMs: 0,
+          records: []
+        }
+        current.promptTokens += record.promptTokens
+        current.cachedPromptTokens += record.cachedPromptTokens ?? 0
+        current.completionTokens += record.completionTokens
+        current.totalTokens += record.totalTokens
+        current.calls += 1
+        current.records.push(record)
+        if ((record.generationDurationMs ?? 0) > 0) {
+          current.timedCompletionTokens += record.completionTokens
+          current.generationDurationMs += record.generationDurationMs ?? 0
+        }
+        groups.set(key, current)
+      })
+    const models = [...groups.values()].sort((left, right) => right.totalTokens - left.totalTokens)
+    models.forEach((item) => item.records.sort((left, right) => right.timestamp - left.timestamp))
+    return {
+      models,
+      promptTokens: models.reduce((sum, item) => sum + item.promptTokens, 0),
+      cachedPromptTokens: models.reduce((sum, item) => sum + item.cachedPromptTokens, 0),
+      completionTokens: models.reduce((sum, item) => sum + item.completionTokens, 0),
+      totalTokens: models.reduce((sum, item) => sum + item.totalTokens, 0),
+      calls: models.reduce((sum, item) => sum + item.calls, 0),
+      maxTokens: Math.max(1, ...models.map((item) => item.totalTokens))
+    }
+  }, [range, rangeEnd, rangeStart, records, selectedDay])
+  const selectedModel = summary.models.find((item) => item.key === selectedModelKey)
+  const visibleSummary = selectedModel ?? summary
+  useEffect(() => {
+    setDetailPage(1)
+  }, [range, rangeEnd, rangeStart, selectedDay])
+  useEffect(() => {
+    if (selectedModelKey && !summary.models.some((item) => item.key === selectedModelKey)) {
+      setSelectedModelKey('')
+    }
+  }, [selectedModelKey, summary.models])
+  const detailPageSize = 30
+  const detailPageCount = selectedModel
+    ? Math.max(1, Math.ceil(selectedModel.records.length / detailPageSize))
+    : 1
+  const detailRecords = selectedModel
+    ? selectedModel.records.slice((detailPage - 1) * detailPageSize, detailPage * detailPageSize)
+    : []
+  const detailMaxTokens = Math.max(1, ...detailRecords.map((record) => record.totalTokens))
+
+  return (
+    <div className="token-chart-overlay" role="presentation" onMouseDown={onClose}>
+      <section
+        className="token-chart-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="模型 Token 统计"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="token-chart-header">
+          <div>
+            <span className="eyebrow">用量分析</span>
+            <h2>{selectedModel ? `${selectedModel.model} Token 图表` : '模型 Token 图表'}</h2>
+          </div>
+          <button className="icon-button" onClick={onClose} title="关闭图表">
+            <X size={17} />
+          </button>
+        </header>
+
+        <div className="token-chart-content">
+          <div className="token-chart-toolbar">
+            <div className="token-chart-ranges" role="group" aria-label="统计时间范围">
+              {([
+                ['all', '全部'],
+                ['day', '指定日期'],
+                ['30d', '近 30 天'],
+                ['month', '本月'],
+                ['custom', '日期区间']
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  className={range === value ? 'active' : ''}
+                  onClick={() => setRange(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="token-chart-legend">
+              <span><i className="input" />输入</span>
+              <span><i className="output" />输出</span>
+            </div>
+          </div>
+
+          {range === 'day' && (
+            <div className="token-chart-date-filter">
+              <label>
+                统计日期
+                <MacDatePicker
+                  value={selectedDay}
+                  ariaLabel="统计日期"
+                  onChange={(value) => setSelectedDay(value || todayKey)}
+                />
+              </label>
+            </div>
+          )}
+
+          {range === 'custom' && (
+            <div className="token-chart-date-filter range">
+              <label>
+                开始日期
+                <MacDatePicker
+                  value={rangeStart}
+                  ariaLabel="开始日期"
+                  onChange={(value) => setRangeStart(value || todayKey)}
+                />
+              </label>
+              <span>至</span>
+              <label>
+                结束日期
+                <MacDatePicker
+                  value={rangeEnd}
+                  ariaLabel="结束日期"
+                  onChange={(value) => setRangeEnd(value || todayKey)}
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="token-chart-summary">
+            <article><span>输入</span><strong>{formatTokens(visibleSummary.promptTokens)}</strong></article>
+            <article><span>缓存命中</span><strong>{formatTokens(visibleSummary.cachedPromptTokens)}</strong></article>
+            <article><span>输出</span><strong>{formatTokens(visibleSummary.completionTokens)}</strong></article>
+            <article><span>合计</span><strong>{formatTokens(visibleSummary.totalTokens)}</strong></article>
+            <article><span>调用</span><strong>{visibleSummary.calls.toLocaleString()}</strong></article>
+            <article>
+              <span>缓存命中率</span>
+              <strong>
+                {visibleSummary.promptTokens > 0
+                  ? `${((visibleSummary.cachedPromptTokens / visibleSummary.promptTokens) * 100).toFixed(1)}%`
+                  : '0%'}
+              </strong>
+            </article>
+          </div>
+
+          {summary.models.length === 0 ? (
+            <div className="token-chart-empty">
+              <BarChart3 size={28} />
+              <span>当前范围还没有 Token 记录</span>
+            </div>
+          ) : selectedModel ? (
+            <div className="token-call-detail">
+              <header className="token-call-detail-header">
+                <button
+                  className="ghost-button"
+                  onClick={() => {
+                    setSelectedModelKey('')
+                    setDetailPage(1)
+                  }}
+                >
+                  <ChevronLeft size={13} /> 返回模型总览
+                </button>
+                <div>
+                  <strong>{selectedModel.model}</strong>
+                  <span>{selectedModel.records.length.toLocaleString()} 次调用</span>
+                </div>
+              </header>
+              <div className="token-call-list">
+                {detailRecords.map((record, index) => {
+                  const inputWidth = (record.promptTokens / detailMaxTokens) * 100
+                  const outputWidth = (record.completionTokens / detailMaxTokens) * 100
+                  const speed =
+                    record.tokensPerSecond ??
+                    ((record.generationDurationMs ?? 0) > 0
+                      ? record.completionTokens / ((record.generationDurationMs ?? 1) / 1000)
+                      : 0)
+                  return (
+                    <article className="token-call-row" key={record.id}>
+                      <div className="token-call-heading">
+                        <div>
+                          <b>#{(detailPage - 1) * detailPageSize + index + 1}</b>
+                          <strong>{new Date(record.timestamp).toLocaleString('zh-CN')}</strong>
+                          <span>{record.kind}</span>
+                        </div>
+                        <b>{formatTokens(record.totalTokens)} Token</b>
+                      </div>
+                      <div className="token-model-bar">
+                        <i className="input" style={{ width: `${inputWidth}%` }} />
+                        <i className="output" style={{ width: `${outputWidth}%` }} />
+                      </div>
+                      <div className="token-model-metrics">
+                        <span>输入 {formatTokens(record.promptTokens)}</span>
+                        <span>缓存 {formatTokens(record.cachedPromptTokens ?? 0)}</span>
+                        <span>输出 {formatTokens(record.completionTokens)}</span>
+                        <span>{speed > 0 ? `${speed.toFixed(2)} Tok/s` : '速度暂无'}</span>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+              {detailPageCount > 1 && (
+                <footer className="token-call-pagination">
+                  <button
+                    className="icon-button"
+                    disabled={detailPage <= 1}
+                    onClick={() => setDetailPage((value) => Math.max(1, value - 1))}
+                    title="上一页"
+                  >
+                    <ChevronLeft size={14} />
+                  </button>
+                  <span>{detailPage} / {detailPageCount}</span>
+                  <button
+                    className="icon-button"
+                    disabled={detailPage >= detailPageCount}
+                    onClick={() => setDetailPage((value) => Math.min(detailPageCount, value + 1))}
+                    title="下一页"
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </footer>
+              )}
+            </div>
+          ) : (
+            <div className="token-model-list">
+              {summary.models.map((item) => {
+                const inputWidth = (item.promptTokens / summary.maxTokens) * 100
+                const outputWidth = (item.completionTokens / summary.maxTokens) * 100
+                const speed =
+                  item.generationDurationMs > 0
+                    ? item.timedCompletionTokens / (item.generationDurationMs / 1000)
+                    : 0
+                return (
+                  <article className="token-model-row" key={`${item.provider}:${item.model}`}>
+                    <div className="token-model-heading">
+                      <div>
+                        <strong title={item.model}>{item.model}</strong>
+                        <span>{item.provider}</span>
+                      </div>
+                      <b>{formatTokens(item.totalTokens)} Token</b>
+                    </div>
+                    <div className="token-model-bar" aria-label={`${item.model} Token 分布`}>
+                      <i className="input" style={{ width: `${inputWidth}%` }} />
+                      <i className="output" style={{ width: `${outputWidth}%` }} />
+                    </div>
+                    <div className="token-model-metrics">
+                      <span>输入 {formatTokens(item.promptTokens)}</span>
+                      <span>缓存 {formatTokens(item.cachedPromptTokens)}</span>
+                      <span>输出 {formatTokens(item.completionTokens)}</span>
+                      <span>{item.calls.toLocaleString()} 次</span>
+                      <span>均次 {formatTokens(Math.round(item.totalTokens / item.calls))}</span>
+                      {speed > 0 ? (
+                        <span>{speed.toFixed(2)} Tok/s</span>
+                      ) : (
+                        <span title="历史记录未保存模型纯生成时长">速度暂无</span>
+                      )}
+                      <button
+                        className="token-model-drilldown"
+                        onClick={() => {
+                          setSelectedModelKey(item.key)
+                          setDetailPage(1)
+                        }}
+                      >
+                        查看逐次调用
+                      </button>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+/**
+ * 带本地草稿态的数字设置输入框：编辑期间保留原始文本（允许清空/中间态），
+ * 只有解析出合法数字才写回 store，失焦后重新与 store 对齐。
+ */
+function SettingsNumberField({
+  label,
+  value,
+  min,
+  step,
+  placeholder,
+  onChange
+}: {
+  label: string
+  value: number
+  min: number
+  step: number
+  placeholder: string
+  onChange: (value: number) => void
+}): React.JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <label className="field-label">
+      {label}
+      <input
+        type="number"
+        min={min}
+        step={step}
+        value={draft ?? String(value)}
+        placeholder={placeholder}
+        onChange={(event) => {
+          const raw = event.target.value
+          setDraft(raw)
+          const parsed = Number(raw)
+          if (raw.trim() !== '' && Number.isFinite(parsed))
+            onChange(Math.max(min, Math.trunc(parsed)))
+        }}
+        onBlur={() => setDraft(null)}
+      />
+    </label>
+  )
+}
+
+export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.Element {
+  const model = useAppStore((state) => state.model)
+  const setModel = useAppStore((state) => state.setModel)
+  const customModels = useAppStore((state) => state.customModels)
+  const saveCustomModel = useAppStore((state) => state.saveCustomModel)
+  const deleteCustomModel = useAppStore((state) => state.deleteCustomModel)
+  const globalInstructions = useAppStore((state) => state.globalInstructions)
+  const setGlobalInstructions = useAppStore((state) => state.setGlobalInstructions)
+  const messagePrefix = useAppStore((state) => state.messagePrefix)
+  const setMessagePrefix = useAppStore((state) => state.setMessagePrefix)
+  const readMinimumLines = useAppStore((state) => state.readMinimumLines)
+  const setReadMinimumLines = useAppStore((state) => state.setReadMinimumLines)
+  const grepContextLines = useAppStore((state) => state.grepContextLines)
+  const setGrepContextLines = useAppStore((state) => state.setGrepContextLines)
+  const modelParams = useAppStore((state) => state.modelParams)
+  const setModelParams = useAppStore((state) => state.setModelParams)
+  const skills = useAppStore((state) => state.skills)
+  const tokenUsageRecords = useAppStore((state) => state.tokenUsageRecords)
+  const setSkills = useAppStore((state) => state.setSkills)
+  const [localModels, setLocalModels] = useState<ModelOption[]>([])
+  const [discovering, setDiscovering] = useState(false)
+  const [modelDialog, setModelDialog] = useState<ModelDialogDraft | null>(null)
+  const [modelDialogResult, setModelDialogResult] = useState('')
+  const [savingModel, setSavingModel] = useState(false)
+  const [editingSkill, setEditingSkill] = useState<SkillDefinition | null>(null)
+  const [tokenChartOpen, setTokenChartOpen] = useState(false)
+  const [tokenChartInitialDay, setTokenChartInitialDay] = useState('')
+  const comfyBaseUrl = useAppStore((state) => state.comfyBaseUrl)
+  const setComfyBaseUrl = useAppStore((state) => state.setComfyBaseUrl)
+  const comfyWorkflows = useAppStore((state) => state.comfyWorkflows)
+  const setComfyWorkflows = useAppStore((state) => state.setComfyWorkflows)
+  const selectedComfyWorkflowId = useAppStore((state) => state.selectedComfyWorkflowId)
+  const setSelectedComfyWorkflowId = useAppStore((state) => state.setSelectedComfyWorkflowId)
+  const updateComfyWorkflow = useAppStore((state) => state.updateComfyWorkflow)
+  const [discoveringWorkflows, setDiscoveringWorkflows] = useState(false)
+  const [comfyNotice, setComfyNotice] = useState('')
+  const [comfyInspection, setComfyInspection] = useState<ComfyWorkflowInspection | null>(null)
+
+  const discover = async (): Promise<void> => {
+    setDiscovering(true)
+    try {
+      setLocalModels(await window.localAgent.model.discover())
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
+  useEffect(() => {
+    void discover()
+    // 本地服务可能随时装卸模型，列表按固定节奏自动重扫，因此不再提供手动刷新按钮。
+    const timer = window.setInterval(() => void discover(), 10000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // ── 图片生成（ComfyUI）：与图片模式共用同一套 store 字段。
+  // generate_image 工具始终对 Chat/Agent 开放，选中工作流属于软件层配置。──
+  const selectedComfyWorkflow =
+    comfyWorkflows.find((workflow) => workflow.id === selectedComfyWorkflowId) ??
+    comfyWorkflows[0]
+  const selectedImageModel =
+    selectedComfyWorkflow?.selectedModel || selectedComfyWorkflow?.defaultModel || ''
+  const discoverComfyWorkflows = async (): Promise<void> => {
+    setDiscoveringWorkflows(true)
+    try {
+      const discovered = await window.localAgent.comfy.discoverWorkflows()
+      const savedByPath = new Map(
+        comfyWorkflows.map((workflow) => [workflow.sourcePath, workflow])
+      )
+      const next = discovered.map((workflow) => {
+        const saved = savedByPath.get(workflow.sourcePath)
+        return {
+          ...workflow,
+          selectedModel: saved?.selectedModel,
+          selectedSteps: saved?.selectedSteps,
+          selectedWidth: saved?.selectedWidth,
+          selectedHeight: saved?.selectedHeight,
+          selectedAspectRatio: saved?.selectedAspectRatio,
+          selectedMegapixels: saved?.selectedMegapixels,
+          selectedMultiple: saved?.selectedMultiple
+        }
+      })
+      setComfyWorkflows(next)
+      const selectedStillExists = next.some(
+        (workflow) => workflow.id === selectedComfyWorkflowId
+      )
+      setSelectedComfyWorkflowId(
+        selectedStillExists ? selectedComfyWorkflowId : next[0]?.id || ''
+      )
+      setComfyNotice(
+        next.length
+          ? `已刷新 ${next.length} 个可执行图片工作流`
+          : '本地目录中未发现可执行的图片工作流'
+      )
+    } catch (error) {
+      setComfyNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      setDiscoveringWorkflows(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!comfyWorkflows.length) void discoverComfyWorkflows()
+    // 只在面板打开且尚无工作流时自动扫描一次，手动刷新走按钮。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (!selectedComfyWorkflow) {
+      setComfyInspection(null)
+      return
+    }
+    let active = true
+    const inspect = async (): Promise<void> => {
+      try {
+        const result = (await window.localAgent.comfy.inspect(
+          comfyBaseUrl,
+          selectedComfyWorkflow
+        )) as ComfyWorkflowInspection
+        if (active) setComfyInspection(result)
+      } catch (error) {
+        if (!active) return
+        const message = (error instanceof Error ? error.message : String(error)).replace(
+          /^Error invoking remote method '[^']+':\s*/,
+          ''
+        )
+        setComfyInspection({
+          connected: false,
+          message,
+          models: [selectedComfyWorkflow.defaultModel]
+        })
+      }
+    }
+    void inspect()
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedComfyWorkflow?.id, comfyBaseUrl])
+
+  const comfyModelOptions = [
+    ...new Set(
+      [
+        selectedImageModel,
+        ...(comfyInspection?.models ?? []),
+        selectedComfyWorkflow?.defaultModel
+      ].filter((value): value is string => Boolean(value))
+    )
+  ]
+  const modelRows = useMemo<ModelRow[]>(() => {
+    const rows: ModelRow[] = []
+    for (const item of customModels) {
+      if (!item.connectionId || !item.model || !item.baseUrl) continue
+      rows.push({
+        key: `custom:${item.connectionId}`,
+        kind: 'custom',
+        connectionId: item.connectionId,
+        name: item.model,
+        subtitle: `自定义 · ${item.baseUrl}`,
+        online: true,
+        active: model.connectionId === item.connectionId
+      })
+    }
+    for (const item of localModels) {
+      rows.push({
+        key: `local:${item.source}:${item.baseUrl}:${item.name}`,
+        kind: 'local',
+        name: item.name,
+        subtitle: `${item.source}${
+          item.contextLength ? ` · ${Math.round(item.contextLength / 1024)}K 上下文` : ''
+        }`,
+        online: true,
+        active:
+          !model.connectionId &&
+          model.model === item.name &&
+          model.baseUrl === item.baseUrl &&
+          model.provider === item.provider,
+        option: item
+      })
+    }
+    return rows
+  }, [customModels, localModels, model])
+
+  const activateModelRow = async (row: ModelRow): Promise<void> => {
+    if (row.kind === 'custom') {
+      const saved = customModels.find((item) => item.connectionId === row.connectionId)
+      if (!saved?.connectionId) return
+      const apiKey = await window.localAgent.credentials.getModelApiKey(saved.connectionId)
+      setModel({ ...saved, connectionId: saved.connectionId, apiKey: apiKey || undefined })
+      return
+    }
+    const option = row.option
+    if (!option) return
+    setModel({
+      provider: option.provider,
+      baseUrl: option.baseUrl,
+      model: option.name,
+      contextLength: option.contextLength,
+      maxContextLength: option.maxContextLength,
+      reasoningOptions: option.reasoningOptions,
+      defaultReasoningOption: option.defaultReasoningOption
+    })
+  }
+
+  const openNewModelDialog = (): void => {
+    setModelDialogResult('')
+    setModelDialog({
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      model: '',
+      apiKey: ''
+    })
+  }
+
+  const closeModelDialog = (): void => {
+    setModelDialog(null)
+    setModelDialogResult('')
+  }
+
+  const saveModelDialog = async (): Promise<void> => {
+    const draft = modelDialog
+    if (!draft) return
+    const modelId = draft.model.trim()
+    const apiKey = draft.apiKey.trim()
+    if (!modelId) {
+      setModelDialogResult('请填写模型标识')
+      return
+    }
+    const baseUrl = draft.baseUrl.trim()
+    if (!baseUrl) {
+      setModelDialogResult('请填写服务地址')
+      return
+    }
+    const connectionId = uid()
+    const pending: ModelConfig = {
+      provider: 'openai',
+      baseUrl,
+      model: modelId,
+      apiKey: apiKey || undefined,
+      connectionId
+    }
+    setSavingModel(true)
+    setModelDialogResult('')
+    try {
+      const context = await window.localAgent.model.context(pending)
+      const next: ModelConfig = {
+        ...pending,
+        contextLength: context.contextLength > 0 ? context.contextLength : undefined,
+        maxContextLength: context.maxContextLength > 0 ? context.maxContextLength : undefined
+      }
+      await window.localAgent.credentials.setModelApiKey(connectionId, apiKey)
+      saveCustomModel(next)
+      setModel(next)
+      closeModelDialog()
+      void discover()
+    } catch (error) {
+      setModelDialogResult(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSavingModel(false)
+    }
+  }
+
+  const removeCustomModel = async (connectionId: string): Promise<void> => {
+    await window.localAgent.credentials.setModelApiKey(connectionId, '')
+    deleteCustomModel(connectionId)
+    void discover()
+  }
+
+  const saveSkill = (): void => {
+    if (!editingSkill?.name.trim() || !editingSkill.instructions.trim()) return
+    const next = skills.some((item) => item.id === editingSkill.id)
+      ? skills.map((item) => (item.id === editingSkill.id ? editingSkill : item))
+      : [...skills, editingSkill]
+    setSkills(next)
+    setEditingSkill(null)
+  }
+
+  const importSkill = async (): Promise<void> => {
+    const imported = await window.localAgent.skills.import()
+    if (!imported) return
+    setSkills([
+      ...skills,
+      {
+        id: uid(),
+        name: imported.name,
+        description: imported.description,
+        instructions: imported.instructions,
+        sourcePath: imported.sourcePath,
+        enabled: true
+      }
+    ])
+  }
+
+  // 顶层采样参数（2 列网格）与 DRY 子模块（独立嵌套块）分开展示。
+  const topLevelParamFields: ModelParamFieldDef[] = [
+    {
+      key: 'temperature',
+      label: 'Temperature',
+      min: 0,
+      max: 2,
+      step: 0.01,
+      fallback: 1,
+      hint: '0 = 永远选择最可能的词（精确、可复现），数值越大输出越发散随机'
+    },
+    {
+      key: 'topP',
+      label: 'Top-p',
+      min: 0,
+      max: 1,
+      step: 0.01,
+      fallback: 1,
+      hint: '核采样累积概率阈值；1 = 不裁剪候选词表'
+    },
+    {
+      key: 'topK',
+      label: 'Top-k',
+      min: 0,
+      max: 200,
+      step: 1,
+      fallback: 0,
+      hint: '仅从概率最高的前 k 个词中采样；0 = 关闭，不覆盖服务端默认值'
+    },
+    {
+      key: 'repeatPenalty',
+      label: 'Repeat Penalty',
+      min: 1,
+      max: 2,
+      step: 0.01,
+      fallback: 1,
+      hint: '对重复内容降权，抑制车轱辘话与循环复读；1 = 关闭，不覆盖服务端默认值，越大压制越强'
+    },
+    {
+      key: 'presencePenalty',
+      label: 'Presence Penalty',
+      min: 0,
+      max: 2,
+      step: 0.01,
+      fallback: 0,
+      hint: '对出现过的 Token 施加固定惩罚，不论出现次数，鼓励引入新话题；0 = 关闭，不覆盖服务端默认值'
+    }
+  ]
+  const dryParamFields: ModelParamFieldDef[] = [
+    {
+      key: 'dryMultiplier',
+      label: 'DRY Multiplier',
+      min: 0,
+      max: 1,
+      step: 0.01,
+      fallback: 0,
+      hint: '惩罚强度：惩罚重复的连续文本片段，抑制长段复读；0 = 关闭，越大压制越强'
+    },
+    {
+      key: 'dryBase',
+      label: 'DRY Base',
+      min: 1,
+      max: 3,
+      step: 0.05,
+      fallback: 1.75,
+      hint: '惩罚增长基数：重复片段越长，惩罚增长越快；默认 1.75'
+    },
+    {
+      key: 'dryAllowedLength',
+      label: 'DRY Allowed Length',
+      min: 1,
+      max: 32,
+      step: 1,
+      fallback: 2,
+      hint: '允许重复的片段长度：不超过此长度的重复不罚；默认 2'
+    },
+    {
+      key: 'dryPenaltyLastN',
+      label: 'DRY Penalty Last N',
+      min: 0,
+      max: 4096,
+      step: 1,
+      fallback: 0,
+      hint: '检查最近多少 Token 的重复片段；0 = 不发送，服务端默认检查全部'
+    }
+  ]
+
+  const renderModelParamField = (field: ModelParamFieldDef): React.JSX.Element => {
+    const value = modelParams[field.key] ?? field.fallback
+    return (
+      <div className="model-param-field" key={field.key}>
+        <div className="model-param-head">
+          <span>{field.label}</span>
+          <strong>{field.step < 1 ? value.toFixed(2) : Math.round(value)}</strong>
+        </div>
+        <input
+          type="range"
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          value={value}
+          onChange={(event) =>
+            setModelParams({
+              ...modelParams,
+              [field.key]: Number(event.target.value)
+            })
+          }
+        />
+        <p className="model-param-hint">{field.hint}</p>
+      </div>
+    )
+  }
+
+  return (
+    <section className="settings-panel settings-modal">
+      <header className="panel-header">
+        <div>
+          <div className="eyebrow">设置</div>
+          <h2>Agent 配置</h2>
+        </div>
+        <div className="header-actions">
+          <Bot size={19} className="accent-icon" />
+          <button className="icon-button" onClick={onClose} title="关闭设置">
+            <X size={17} />
+          </button>
+        </div>
+      </header>
+
+      <div className="settings-content">
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>全局指令</h3>
+              <p>对 Chat 与 Agent 全局生效，用于规定语言、风格、习惯和工作规则。</p>
+            </div>
+          </div>
+          <textarea
+            className="instructions-editor"
+            rows={9}
+            value={globalInstructions}
+            onChange={(event) => setGlobalInstructions(event.target.value)}
+            placeholder="例如：始终使用简体中文；修改文件前先阅读项目规则；回答保持简洁……"
+          />
+          <div className="settings-autosave-status">
+            <CheckCircle2 size={13} /> 实时保存，立即对后续请求生效
+          </div>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>消息前缀</h3>
+              <p>发送消息时自动以方括号包裹添加到用户原文开头，例如：[必须遵守某某某]正文文本。</p>
+            </div>
+          </div>
+          <label className="field-label">
+            前缀内容（留空则不添加）
+            <input
+              autoComplete="off"
+              spellCheck={false}
+              value={messagePrefix}
+              onChange={(event) => setMessagePrefix(event.target.value)}
+              placeholder="例如：必须遵守项目规范"
+            />
+          </label>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>读取与检索</h3>
+              <p>
+                最小读取行数：Agent 的 read_file 区间不足该行数时自动以中点为锚扩展；grep
+                上下文行数：每条命中上下各返回的上下文行数。
+              </p>
+            </div>
+          </div>
+          <SettingsNumberField
+            label="最小读取行数（例如 1000，0 = 不扩展）"
+            value={readMinimumLines}
+            min={0}
+            step={100}
+            placeholder="例如：1000"
+            onChange={setReadMinimumLines}
+          />
+          <SettingsNumberField
+            label="grep 上下文行数（每条命中上下各 N 行，默认 1）"
+            value={grepContextLines}
+            min={0}
+            step={5}
+            placeholder="例如：10"
+            onChange={setGrepContextLines}
+          />
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>Token 用量</h3>
+            </div>
+            <button
+              className="secondary-button token-chart-open"
+              onClick={() => {
+                setTokenChartInitialDay('')
+                setTokenChartOpen(true)
+              }}
+              title="按模型查看 Token 图表"
+            >
+              <BarChart3 size={14} /> 模型图表
+            </button>
+          </div>
+          <TokenCalendar
+            records={tokenUsageRecords}
+            onOpenDay={(day) => {
+              setTokenChartInitialDay(day)
+              setTokenChartOpen(true)
+            }}
+          />
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>Skills</h3>
+              <p>按需启用的专业能力，Agent 执行任务时会自动携带已启用 Skill。</p>
+            </div>
+            <div className="header-actions">
+              <button className="icon-button" onClick={() => void importSkill()} title="导入 SKILL.md">
+                <FileInput size={15} />
+              </button>
+              <button
+                className="icon-button prominent"
+                onClick={() =>
+                  setEditingSkill({
+                    id: uid(),
+                    name: '',
+                    description: '',
+                    instructions: '',
+                    enabled: true
+                  })
+                }
+                title="新建 Skill"
+              >
+                <Plus size={15} />
+              </button>
+            </div>
+          </div>
+
+          {skills.length === 0 ? (
+            <div className="skills-empty">
+              <Wrench size={22} />
+              <span>还未添加 Skill</span>
+            </div>
+          ) : (
+            <div className="skills-list">
+              {skills.map((skill) => (
+                <article className="skill-item" key={skill.id}>
+                  <label className="skill-toggle" title={skill.enabled ? '已启用' : '已停用'}>
+                    <input
+                      type="checkbox"
+                      checked={skill.enabled}
+                      onChange={(event) =>
+                        setSkills(
+                          skills.map((item) =>
+                            item.id === skill.id ? { ...item, enabled: event.target.checked } : item
+                          )
+                        )
+                      }
+                    />
+                    <i />
+                  </label>
+                  <div className="skill-info">
+                    <strong>{skill.name}</strong>
+                    <p>{skill.description || '未填写说明'}</p>
+                    {skill.sourcePath && <small title={skill.sourcePath}>{skill.sourcePath}</small>}
+                  </div>
+                  <div className="header-actions">
+                    <button className="icon-button" onClick={() => setEditingSkill(skill)} title="编辑">
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      onClick={() => setSkills(skills.filter((item) => item.id !== skill.id))}
+                      title="删除"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <McpPanel embedded />
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>模型参数</h3>
+              <p>采样参数随每次请求下发；取默认值的项不发送，沿用服务端默认。</p>
+            </div>
+            <button
+              className="secondary-button compact"
+              onClick={() => setModelParams({ ...defaultModelParams })}
+              title="恢复 Temperature 1.00、Top-p 1.00、Top-k 关闭、Repeat / Presence / DRY Penalty 关闭"
+            >
+              恢复默认
+            </button>
+          </div>
+          <div className="model-param-grid">
+            {topLevelParamFields.map((field) => renderModelParamField(field))}
+          </div>
+          <div className="model-param-subgroup">
+            <div className="model-param-subgroup-head">
+              <strong>DRY Penalty</strong>
+              <p>Don't Repeat Yourself：惩罚重复的连续文本片段，抑制长段复读。</p>
+            </div>
+            <div className="model-param-grid">
+              {dryParamFields.map((field) => renderModelParamField(field))}
+            </div>
+          </div>
+          <div className="settings-autosave-status">
+            <CheckCircle2 size={13} /> 实时保存，下一轮对话立即生效
+          </div>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>模型</h3>
+              <p>模型只负责提供推理能力，具体调用由 Chat 与 Agent 自动完成。</p>
+            </div>
+            <button className="icon-button prominent" onClick={openNewModelDialog} title="新增模型">
+              <Plus size={15} />
+            </button>
+          </div>
+          {discovering && localModels.length === 0 && (
+            <div className="model-list-hint">
+              <LoaderCircle size={13} className="spin" /> 正在自动扫描本地模型服务…
+            </div>
+          )}
+          <div className="model-list">
+            {modelRows.map((row) => (
+              <article
+                className={`model-row${row.active ? ' active' : ''}`}
+                key={row.key}
+                onClick={() => void activateModelRow(row)}
+              >
+                <span className={`status-dot ${row.online ? 'online' : 'offline'}`} />
+                <div className="model-info">
+                  <strong>{row.name}</strong>
+                  <small title={row.subtitle}>{row.subtitle}</small>
+                </div>
+                <div className="model-row-actions">
+                  {row.active && <span className="model-current">当前使用</span>}
+                  {row.kind === 'custom' && (
+                    <button
+                      className="icon-button"
+                      title="删除模型"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void removeCustomModel(row.connectionId!)
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>
+                <ImageIcon size={15} className="accent-icon" /> 图片生成
+              </h3>
+              <p>
+                generate_image 工具始终对 Chat 与 Agent 开放；选中 ComfyUI 工作流后，
+                聊天中直接说“画一只猫”即可出图。
+              </p>
+            </div>
+            <button
+              className="icon-button"
+              onClick={() => void discoverComfyWorkflows()}
+              disabled={discoveringWorkflows}
+              title="刷新本地工作流"
+            >
+              {discoveringWorkflows ? (
+                <LoaderCircle size={15} className="spin" />
+              ) : (
+                <RefreshCw size={15} />
+              )}
+            </button>
+          </div>
+          <label className="field-label">
+            ComfyUI 服务地址
+            <input
+              autoComplete="off"
+              spellCheck={false}
+              value={comfyBaseUrl}
+              onChange={(event) => setComfyBaseUrl(event.target.value)}
+              placeholder="http://127.0.0.1:8188"
+            />
+          </label>
+          {comfyWorkflows.length === 0 ? (
+            <div className="model-list-hint">
+              {discoveringWorkflows ? (
+                <>
+                  <LoaderCircle size={13} className="spin" /> 正在扫描本地图片工作流…
+                </>
+              ) : (
+                '本地目录中未发现可执行的图片工作流，点击右上角按钮刷新'
+              )}
+            </div>
+          ) : (
+            <>
+              <label className="field-label">
+                工作流
+                <MacSelect
+                  value={selectedComfyWorkflow?.id ?? ''}
+                  ariaLabel="选择图片工作流"
+                  groups={[
+                    {
+                      options: comfyWorkflows.map((workflow) => ({
+                        value: workflow.id,
+                        label: workflow.name
+                      }))
+                    }
+                  ]}
+                  onChange={(value) => setSelectedComfyWorkflowId(value)}
+                />
+              </label>
+              {comfyInspection && (
+                <div className="settings-autosave-status">
+                  <CheckCircle2 size={13} /> {comfyInspection.message}
+                </div>
+              )}
+              <label className="field-label">
+                模型
+                <MacSelect
+                  value={selectedImageModel}
+                  ariaLabel="选择图片模型"
+                  disabled={!comfyModelOptions.length}
+                  groups={[
+                    {
+                      options: comfyModelOptions.map((item) => ({
+                        value: item,
+                        label: item
+                      }))
+                    }
+                  ]}
+                  onChange={(value) =>
+                    selectedComfyWorkflow &&
+                    updateComfyWorkflow(selectedComfyWorkflow.id, { selectedModel: value })
+                  }
+                />
+              </label>
+            </>
+          )}
+          {comfyNotice && <div className="settings-autosave-status">{comfyNotice}</div>}
+        </div>
+
+      </div>
+
+      {modelDialog && (
+        <div className="skill-editor-overlay model-dialog-overlay">
+          <div className="skill-editor model-dialog">
+            <header>
+              <strong>新增模型</strong>
+              <button className="icon-button" onClick={closeModelDialog} title="关闭">
+                <X size={14} />
+              </button>
+            </header>
+            <small className="model-dialog-note">
+              兼容 OpenAI API（本地 LM Studio / llama.cpp 或远程服务）
+            </small>
+            <label className="field-label">
+              服务地址
+              <input
+                autoComplete="off"
+                spellCheck={false}
+                value={modelDialog.baseUrl}
+                onChange={(event) =>
+                  setModelDialog({ ...modelDialog, baseUrl: event.target.value })
+                }
+                placeholder="http://127.0.0.1:1234/v1"
+              />
+            </label>
+            <label className="field-label">
+              模型标识
+              <input
+                autoComplete="off"
+                spellCheck={false}
+                value={modelDialog.model}
+                onChange={(event) =>
+                  setModelDialog({ ...modelDialog, model: event.target.value })
+                }
+                placeholder="服务提供的模型名"
+              />
+            </label>
+            <label className="field-label">
+              密钥，可留空
+              <input
+                type="password"
+                autoComplete="off"
+                value={modelDialog.apiKey}
+                onChange={(event) =>
+                  setModelDialog({ ...modelDialog, apiKey: event.target.value })
+                }
+              />
+            </label>
+            {modelDialogResult && <div className="model-dialog-error">{modelDialogResult}</div>}
+            <div className="form-actions">
+              <button className="ghost-button" onClick={closeModelDialog}>
+                取消
+              </button>
+              <button
+                className="primary-button"
+                disabled={savingModel || !modelDialog.model.trim() || !modelDialog.baseUrl.trim()}
+                onClick={() => void saveModelDialog()}
+              >
+                {savingModel ? <LoaderCircle size={15} className="spin" /> : <Rocket size={15} />}
+                保存并连接
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingSkill && (
+        <div className="skill-editor-overlay">
+          <div className="skill-editor">
+            <header>
+              <strong>{skills.some((item) => item.id === editingSkill.id) ? '编辑 Skill' : '新建 Skill'}</strong>
+              <button className="icon-button" onClick={() => setEditingSkill(null)}>
+                <Trash2 size={14} />
+              </button>
+            </header>
+            <label className="field-label">
+              名称
+              <input
+                value={editingSkill.name}
+                onChange={(event) => setEditingSkill({ ...editingSkill, name: event.target.value })}
+                placeholder="例如：代码审查"
+              />
+            </label>
+            <label className="field-label">
+              说明
+              <input
+                value={editingSkill.description}
+                onChange={(event) =>
+                  setEditingSkill({ ...editingSkill, description: event.target.value })
+                }
+                placeholder="此 Skill 适合处理什么任务"
+              />
+            </label>
+            <label className="field-label">
+              指令
+              <textarea
+                rows={13}
+                value={editingSkill.instructions}
+                onChange={(event) =>
+                  setEditingSkill({ ...editingSkill, instructions: event.target.value })
+                }
+                placeholder="写入此 Skill 的具体流程、规则与注意事项"
+              />
+            </label>
+            <div className="form-actions">
+              <button className="ghost-button" onClick={() => setEditingSkill(null)}>
+                取消
+              </button>
+              <button className="primary-button" onClick={saveSkill}>
+                <Save size={15} /> 保存 Skill
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {tokenChartOpen && (
+        <TokenModelChartModal
+          records={tokenUsageRecords}
+          initialDay={tokenChartInitialDay || undefined}
+          onClose={() => setTokenChartOpen(false)}
+        />
+      )}
+    </section>
+  )
+}
