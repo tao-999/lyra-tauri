@@ -1029,13 +1029,13 @@ body.is-resizing-vertical .minimap {
 
 .message-card {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-bottom: 18px;
 }
 
 .message-card.user {
-  grid-template-columns: minmax(0, 1fr) 26px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .message-card.user .message-avatar {
@@ -7470,7 +7470,7 @@ div.agent-command-terminal pre {
 }
 
 .message-card {
-  padding: 15px 16px 11px 36px;
+  padding: 15px 16px 11px;
 }
 
 .message-avatar {

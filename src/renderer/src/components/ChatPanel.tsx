@@ -1455,12 +1455,8 @@ const MessageCard = memo(function MessageCard({
   const userContentCollapsed = userContentCollapsible && !userContentExpanded
   return (
     <article className={`message-card ${isUser ? 'user' : 'assistant'}`}>
-      <div className="message-avatar">
-        {isUser ? <MessageSquareText size={16} /> : <Bot size={16} />}
-      </div>
       <div className="message-body">
         <div className="message-role">
-          <span>{isUser ? '你' : 'Lyra'}</span>
           {isUser ? (
             <button
               className="message-complete-copy user-message-copy"
