@@ -1039,6 +1039,11 @@ body.is-resizing-vertical .minimap {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* AI 消息容器与左侧导航栏之间的间距 */
+.message-card.assistant {
+  padding-left: 28px;
+}
+
 .message-card.user .message-avatar {
   grid-column: 2;
   grid-row: 1;
