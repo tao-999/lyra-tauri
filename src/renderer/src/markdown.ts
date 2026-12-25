@@ -50,3 +50,34 @@ export function normalizeMarkdownMath(value: string): string {
     })
     .join('')
 }
+
+// ── 模型/思考输出统一预处理（正文与思考共用，喂给渲染器之前）──────────────
+// 两条通用规则（代码块、行内代码、数学式内部一律不动）：
+// 1) 字面转义符 \n / \r\n / \t / \" → 真实字符：模型常把工具输出里的 JSON
+//    转义序列原样抄进正文/思考，markdown 会把反斜杠+n 当两个字符显示成 "\n"。
+// 2) 尖括号伪标签 <xxx> → 反引号代码段：不是白名单 HTML 的尖括号片段
+//    （如 <matched line>、<function=...>）会被渲染器 sanitize 整个吞掉看不见；
+//    转成代码段保证「看得见、不变形」。常见 HTML 标签与 <https://…> 自动链接放行。
+const RICH_HTML_TAGS =
+  /^(?:br|b|strong|i|em|u|s|del|ins|sub|sup|mark|small|code|pre|kbd|span|div|p|a|img|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|h[1-6]|hr|blockquote|figure|figcaption|details|summary)(?:\s[^<>]*)?$/i
+
+export function normalizeModelMarkdown(value: string): string {
+  return value
+    .split(
+      /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g
+    )
+    .map((segment, index) => {
+      if (index % 2 === 1) return segment
+      return segment
+        .replace(/\\r\\n|\\n/g, '\n')
+        .replace(/\\t/g, ' ')
+        .replace(/\\"/g, '"')
+        .replace(/<(\/?[A-Za-z][^<>\n]{0,79})>/g, (match, inner: string) => {
+          const trimmed = inner.trim()
+          if (/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return match
+          if (RICH_HTML_TAGS.test(trimmed)) return match
+          return '`' + match + '`'
+        })
+    })
+    .join('')
+}

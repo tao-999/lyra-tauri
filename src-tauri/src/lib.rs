@@ -1,7 +1,6 @@
 // Lyra Tauri 版入口：状态管理、命令注册、local-file 协议、单实例与窗口控制。
 mod agent;
 mod app;
-mod chat;
 mod commands;
 mod comfy;
 mod credentials;
@@ -77,6 +76,9 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir()?.to_path_buf();
             std::fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
             let app_state = AppState::new(app_data_dir);
+            // 会话账本落盘目录：内存账本随重启清零会让前缀缓存跌回 50-60%，
+            // 磁盘账本让续用跨重启逐字节延续。
+            llm::init_conversation_ledger_dir(app_state.state_dir.join("ledgers"));
             // MCP 管理器与图片队列共享状态。
             let manager = std::sync::Arc::new(mcp::McpManager::new(
                 app.handle().clone(),
@@ -84,6 +86,8 @@ pub fn run() {
             ));
             *app_state.mcp.lock().unwrap() = Some(manager);
             image::set_shared_state(app_state.clone());
+            // web_tools 无头渲染回退需要 AppHandle 创建隐藏窗口。
+            web_tools::set_app_handle(app.handle());
             app.manage(app_state);
             Ok(())
         })
@@ -139,10 +143,7 @@ pub fn run() {
             comfy::comfy_free,
             image::image_start,
             image::image_stop,
-            // Chat / Agent
-            chat::chat_start,
-            chat::chat_stop,
-            chat::chat_interrupt_repetition,
+            // Agent
             agent::agent_start,
             agent::agent_guide,
             agent::agent_user_file_edit,

@@ -202,6 +202,8 @@ export type TokenUsage = {
   tokensPerSecond?: number
   /** 预填充（读提示词）速度：引擎实测 tok/s，与 Basalt「Prefill」数字同源。 */
   prefillTokensPerSecond?: number
+  /** 预填充进度（0-100）：/slots 的 prefill_done / prompt_tokens，prefill 阶段实时跳动。 */
+  prefillProgress?: number
 }
 
 export type ContextWindowState = {
@@ -358,7 +360,7 @@ export type ChatContextMessage = Pick<ChatMessage, 'role' | 'content'> & {
 }
 
 /**
- * 图片生成工具配置：渲染层始终随 chat/agent 请求附带，主进程据此始终注册 generate_image 工具。
+ * 图片生成工具配置：渲染层始终随 agent 请求附带，主进程据此始终注册 generate_image 工具。
  * 图片配置属于软件层：未选中工作流时工具仍暴露给模型，调用时由主进程返回配置提示。
  */
 export type ImageToolConfig = {
@@ -367,40 +369,6 @@ export type ImageToolConfig = {
   workflow?: ComfyWorkflow
   /** 从 ComfyUI object_info 实抓的宽高比可选项清单；优先于工作流 JSON 解析出的选项喂给 AI。 */
   aspectRatioOptions?: string[]
-}
-
-export type ChatStartRequest = {
-  requestId: string
-  model: ModelConfig
-  instructions: string
-  skills: SkillDefinition[]
-  attachments: ChatAttachment[]
-  webSearch: boolean
-  /** generate_image 工具配置；工具始终注册，workflow 缺省时调用返回配置提示。 */
-  imageTool?: ImageToolConfig
-  historyEnabled?: boolean
-  /** 会话 ID：主进程据此维护连续上下文消息账本。 */
-  conversationId?: string
-  /** 连续上下文：同 AgentStartRequest.continuousContext。 */
-  continuousContext?: boolean
-  messages: ChatContextMessage[]
-  historyArchive?: ChatContextMessage[]
-  workspaceRoot: string
-}
-
-export type ChatEvent = {
-  requestId: string
-  type: 'chunk' | 'reasoning' | 'status' | 'tool' | 'context' | 'done' | 'error'
-  title?: string
-  content?: string
-  toolName?: string
-  toolArgs?: Record<string, unknown>
-  contextState?: ContextWindowState
-  usage?: TokenUsage
-  /** generate_image 工具产出：渲染层据此插入图片块。 */
-  images?: ChatAttachment[]
-  /** 本批图片实际使用的英文 Prompt；随图片块展示供用户复制。 */
-  prompt?: string
 }
 
 export type AgentStartRequest = {
@@ -412,9 +380,8 @@ export type AgentStartRequest = {
   skills: SkillDefinition[]
   attachments: ChatAttachment[]
   permissionMode: AgentPermissionMode
+  /** 会话历史 grep 工具开关：历史恒随上下文连续携带，开启后模型可额外 grep 归档。 */
   historyEnabled?: boolean
-  /** 连续上下文：主进程按会话保留上轮完整消息数组并在尾部追加，false 时回退为每轮重建并清空账本。 */
-  continuousContext?: boolean
   /** read_file 区间读取的最小行数；不足时以区间中点为锚自动扩展，0 或缺省表示不扩展。 */
   readMinimumLines?: number
   /** grep 每条命中上下各返回的上下文行数；缺省为 1。 */

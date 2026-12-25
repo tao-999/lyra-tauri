@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use base64::Engine;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::paper_cache;
 
@@ -312,19 +312,28 @@ pub fn web_source_kind(value: &str) -> &'static str {
 
 fn source_mode_score(url_value: &str, mode: &str) -> i32 {
     let kind = web_source_kind(url_value);
-    if mode == "encyclopedia" {
-        return if kind == "百科" { 16 } else { -4 };
-    }
-    if mode == "community" {
-        return if kind == "社区讨论" { 16 } else { -4 };
-    }
-    if mode == "news" {
+    // 全模式并发后，mode 仍影响排序权重：百科类站点在所有模式都给正分
+    // （Bing 拆词返回字典页时，百科候选靠这个分冒头）；mode 指定时再叠
+    // 加该模式的偏好分。
+    let kind_bonus = match kind {
+        "百科" => 8,
+        "机构来源" => 6,
+        "社区讨论" => 2,
+        _ => 0,
+    };
+    let mode_bonus = if mode == "encyclopedia" {
+        if kind == "百科" { 16 } else { -4 }
+    } else if mode == "community" {
+        if kind == "社区讨论" { 16 } else { -4 }
+    } else if mode == "news" {
         let host = reqwest::Url::parse(url_value)
             .map(|url| url.host_str().unwrap_or_default().to_lowercase())
             .unwrap_or_default();
-        return if regex::Regex::new(r"(?i)(?:news|reuters|apnews|bbc|cnn|xinhuanet|people|cctv)").unwrap().is_match(&host) { 10 } else { 0 };
-    }
-    if kind == "机构来源" { 6 } else if kind == "百科" { 3 } else { 0 }
+        if regex::Regex::new(r"(?i)(?:news|reuters|apnews|bbc|cnn|xinhuanet|people|cctv)").unwrap().is_match(&host) { 10 } else { 0 }
+    } else {
+        0
+    };
+    kind_bonus + mode_bonus
 }
 
 fn normalize_web_hosts(hosts: &[String]) -> Vec<String> {
@@ -595,7 +604,13 @@ fn rank_search_results(query: &str, results: Vec<WebSearchResult>, limit: usize,
         let rank_bonus = (6.0 - result.source_rank.unwrap_or(index) as f64 * 0.35).max(0.0);
         let spam_penalty = if spam_pattern.is_match(&format!("{title}\n{snippet}")) { 12 } else { 0 };
         let score = exact_title as f64 + snippet_score as f64 + exact_query_score as f64 + coverage * 24.0 + rank_bonus + source_mode_score(&normalized_url, mode) as f64 - spam_penalty as f64;
-        if terms.len() >= 3 && coverage < 0.25 && exact_title == 0 {
+        // 低相关性过滤：原条件 coverage<0.25 且标题无整词命中 → 丢弃。
+        // 放宽：百科类站点（source_kind=="百科"）豁免此过滤——Bing 拆词
+        // 返回字典页时，维基/百度百科候选即使 coverage 低也保留（实体名
+        // 在维基标题里常以消歧后缀出现，如「怀空（风云）」含「怀空」但
+        // coverage 仍可能低，因为 terms 里有「风云」「天罪」等词）。
+        let is_encyclopedia_site = web_source_kind(&normalized_url) == "百科";
+        if terms.len() >= 3 && coverage < 0.25 && exact_title == 0 && !is_encyclopedia_site {
             continue;
         }
         scored.push((score, WebSearchResult { url: normalized_url, ..result }));
@@ -809,6 +824,69 @@ fn filter_blocked_search_results(results: Vec<WebSearchResult>) -> (Vec<WebSearc
     (kept, excluded_hosts.into_iter().collect())
 }
 
+// 网页缓存目录：star-companion-web-cache/，与论文缓存同父目录但独立子目录。
+pub use crate::paper_cache::web_cache_directory;
+
+fn web_cache_id_for_url(url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(url.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..24].to_string()
+}
+
+/// 网页正文落盘：全文写入缓存文件，返回摘要（前 2000 字 + 缓存编号 + 总字符数）。
+/// 模型看到摘要后用 grep 检索缓存目录定位后半段，不需要重复 fetch。
+fn cache_webpage_text(url: &str, title: &str, source_kind: &str, final_url: &str, body: &str) -> String {
+    let root = web_cache_directory();
+    cleanup_web_cache();
+    let _ = std::fs::create_dir_all(&root);
+    let cache_id = web_cache_id_for_url(url);
+    let text_file = format!("{cache_id}.txt");
+    let total_chars = body.chars().count();
+    let text_path = root.join(&text_file);
+    // 写全文（不做 30K 截断——缓存文件是完整的，模型用 grep 检索）
+    let _ = std::fs::write(&text_path, body.as_bytes());
+    let expires_at = crate::state::now_ms() + 60 * 60 * 1000; // 60 分钟 TTL
+    let record = json!({
+        "cacheId": cache_id,
+        "title": title,
+        "sourceUrl": final_url,
+        "createdAt": crate::state::now_ms(),
+        "expiresAt": expires_at,
+        "characters": total_chars,
+        "textFile": text_file,
+    });
+    let _ = std::fs::write(root.join(format!("{cache_id}.json")), serde_json::to_string_pretty(&record).unwrap_or_default());
+    // 前 2000 字预览进模型上下文
+    let preview: String = body.chars().take(2000).collect();
+    format!(
+        "标题：{title}\n地址：{final_url}\n来源类型：{source_kind}\n总字符数：{total_chars}\n本地缓存编号：{cache_id}\n缓存有效期：60 分钟\n\n正文前 2000 字：\n{preview}\n\n[正文已截断——全文 {total_chars} 字已落盘。后半段请用 grep 检索缓存目录 {dir} 或关键词检索，grep 会自动返回网页缓存中的行号和上下文。不要对同一 URL 重复 fetch。]\n",
+        dir = root.to_string_lossy(),
+    )
+}
+
+/// 清理过期的网页缓存（与论文缓存同机制，60 分钟 TTL）。
+fn cleanup_web_cache() {
+    let root = web_cache_directory();
+    let Ok(entries) = std::fs::read_dir(&root) else { return };
+    let now = crate::state::now_ms();
+    for entry in entries.filter_map(|entry| entry.ok()) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") { continue; }
+        let cache_id = &name[..name.len() - 5];
+        let expired = match std::fs::read_to_string(entry.path()) {
+            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                Ok(record) => record.get("expiresAt").and_then(Value::as_u64).map(|e| (e as u128) <= now).unwrap_or(true),
+                Err(_) => true,
+            },
+            Err(_) => true,
+        };
+        if expired {
+            let _ = std::fs::remove_file(entry.path());
+            let _ = std::fs::remove_file(root.join(format!("{cache_id}.txt")));
+        }
+    }
+}
+
 // ── 内存缓存（对齐 cachedWebValue / storeWebValue）───────────────────────────
 
 struct CacheEntry {
@@ -952,6 +1030,13 @@ fn format_web_search_empty_result(query: &str, mode: &str, probes: &[WebSearchPr
             .collect();
         lines.push(format!("被过滤候选预览：\n{}", preview.join("\n")));
     }
+    // 被过滤候选里可能混着字典页（Bing 拆词），但维基/百科候选即使被
+    // coverage 过滤也会因为豁免规则保留——这里再单独提示模型：若被过滤
+    // 预览里有百科类 URL，直接 fetch 它，不要换词重搜。
+    let has_encyclopedia_preview = eligible_results.iter().any(|item| web_source_kind(&item.url) == "百科");
+    if has_encyclopedia_preview {
+        lines.push("被过滤候选中含百科类页面：若其中某条标题与查询实体相关，直接 fetch_webpage 该 URL 取正文，不要再用不同关键词重搜（搜索引擎会拆词命中单字字典页，换词也救不回来）。".into());
+    }
     lines.push("</web_search_empty>".into());
     lines.join("\n")
 }
@@ -1063,31 +1148,31 @@ fn build_search_endpoints(query: &str, mode: &str, allowed_hosts: &[String], fal
             kind: EndpointKind::BingHtml,
         }];
     }
-    if mode == "encyclopedia" {
-        let encyclopedia_query = format!("{query} (site:baike.baidu.com OR site:wikipedia.org)");
-        return vec![
-            WebSearchEndpoint { label: "中文维基 API", url: format!("https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&format=json&origin=*", encode(query)), kind: EndpointKind::Wikipedia("https://zh.wikipedia.org") },
-            WebSearchEndpoint { label: "英文维基 API", url: format!("https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&format=json&origin=*", encode(query)), kind: EndpointKind::Wikipedia("https://en.wikipedia.org") },
-            WebSearchEndpoint { label: "Bing RSS 百科搜索", url: format!("https://www.bing.com/search?format=rss&q={}", encode(&encyclopedia_query)), kind: EndpointKind::BingRss },
-        ];
-    }
+    // 全模式并发：不再按 mode 二选一，所有入口同时跑，rank 阶段统一排序。
+    // Bing/DDG 拆词返回字典页时，维基 API + 百科 site: 查询能补回正确实体。
+    // site 模式仍保留限定域名的 scoped_query。
+    let wiki_query = query.to_string();
+    let encyclopedia_query = format!("{query} (site:baike.baidu.com OR site:wikipedia.org)");
+    let mut endpoints: Vec<WebSearchEndpoint> = Vec::new();
+    // 维基 API（中英）—— 不拆词，srsearch 整串传给引擎，召回最稳。
+    endpoints.push(WebSearchEndpoint { label: "中文维基 API", url: format!("https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&format=json&origin=*", encode(&wiki_query)), kind: EndpointKind::Wikipedia("https://zh.wikipedia.org") });
+    endpoints.push(WebSearchEndpoint { label: "英文维基 API", url: format!("https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&format=json&origin=*", encode(&wiki_query)), kind: EndpointKind::Wikipedia("https://en.wikipedia.org") });
+    // Bing RSS 百科 site: 查询 —— 把百科类站点拉进候选池。
+    endpoints.push(WebSearchEndpoint { label: "Bing RSS 百科搜索", url: format!("https://www.bing.com/search?format=rss&q={}", encode(&encyclopedia_query)), kind: EndpointKind::BingRss });
+    // 常规入口（Bing RSS + DDG）—— site 模式带限定域名。
+    let primary_label = if mode == "site" { "Bing RSS 限定来源" } else { "Bing RSS 常规搜索" };
+    endpoints.push(WebSearchEndpoint { label: primary_label, url: format!("https://www.bing.com/search?format=rss&q={}", encode(&scoped_query)), kind: EndpointKind::BingRss });
+    let ddg_label = if mode == "site" { "DuckDuckGo HTML 限定来源" } else { "DuckDuckGo HTML 常规搜索" };
+    endpoints.push(WebSearchEndpoint { label: ddg_label, url: format!("https://html.duckduckgo.com/html/?q={}&kl=cn-zh", encode(&scoped_query)), kind: EndpointKind::DuckHtml });
+    // community/news 模式额外补一个对应入口（不挤掉通用入口）。
     if mode == "community" {
         let community_query = format!("{query} (site:reddit.com OR site:zhihu.com)");
-        return vec![
-            WebSearchEndpoint { label: "Bing RSS 社区搜索", url: format!("https://www.bing.com/search?format=rss&q={}", encode(&community_query)), kind: EndpointKind::BingRss },
-            WebSearchEndpoint { label: "DuckDuckGo HTML 社区搜索", url: format!("https://html.duckduckgo.com/html/?q={}&kl=cn-zh", encode(&community_query)), kind: EndpointKind::DuckHtml },
-        ];
+        endpoints.push(WebSearchEndpoint { label: "DuckDuckGo HTML 社区搜索", url: format!("https://html.duckduckgo.com/html/?q={}&kl=cn-zh", encode(&community_query)), kind: EndpointKind::DuckHtml });
     }
     if mode == "news" {
-        return vec![
-            WebSearchEndpoint { label: "Bing News RSS", url: format!("https://www.bing.com/news/search?format=rss&q={}", encode(query)), kind: EndpointKind::BingRss },
-            WebSearchEndpoint { label: "DuckDuckGo HTML 最新信息搜索", url: format!("https://html.duckduckgo.com/html/?q={}&kl=cn-zh", encode(query)), kind: EndpointKind::DuckHtml },
-        ];
+        endpoints.push(WebSearchEndpoint { label: "Bing News RSS", url: format!("https://www.bing.com/news/search?format=rss&q={}", encode(query)), kind: EndpointKind::BingRss });
     }
-    vec![
-        WebSearchEndpoint { label: if mode == "site" { "Bing RSS 限定来源" } else { "Bing RSS 常规搜索" }, url: format!("https://www.bing.com/search?format=rss&q={}", encode(&scoped_query)), kind: EndpointKind::BingRss },
-        WebSearchEndpoint { label: if mode == "site" { "DuckDuckGo HTML 限定来源" } else { "DuckDuckGo HTML 常规搜索" }, url: format!("https://html.duckduckgo.com/html/?q={}&kl=cn-zh", encode(&scoped_query)), kind: EndpointKind::DuckHtml },
-    ]
+    endpoints
 }
 
 async fn run_search_endpoint(endpoint: &WebSearchEndpoint, limit: usize) -> WebSearchProbe {
@@ -1279,25 +1364,38 @@ async fn parse_public_webpage_response(
         if readable.chars().count() < 60 {
             return Err("网页正文过短或依赖脚本渲染，解析失败".into());
         }
-        let total_chars = readable.chars().count();
-        let visible: String = readable.chars().take(max_chars).collect();
-        Ok(format!(
-            "标题：{}\n地址：{}\n来源类型：{}\n解析字符数：{total_chars}\n\n正文：\n{}{}",
-            if title.trim().is_empty() { "未提供标题" } else { title.trim() },
-            final_url,
-            web_source_kind(&final_url),
-            visible,
-            if total_chars > max_chars { "\n\n[正文已截断]" } else { "" }
-        ))
+        // 正文落盘：全文写缓存文件，返回摘要（前 2000 字 + 缓存编号 + 总字符数）。
+        let source_kind = web_source_kind(&final_url);
+        let title_text = if title.trim().is_empty() { "未提供标题".to_string() } else { title.trim().to_string() };
+        Ok(cache_webpage_text(&final_url, &title_text, &source_kind, &final_url, &readable))
 }
 
-/// 抓取公开网页（对齐 fetchPublicWebpage）：缓存 → 直抓（PDF 走论文缓存）→ 失败记黑名单。
+/// 抓取公开网页（对齐 fetchPublicWebpage）：缓存 → 直抓（PDF 走论文缓存）→ 失败回退本地无头渲染 → 记黑名单。
 pub async fn fetch_public_webpage(url_value: &str, max_chars_value: u64) -> Result<String, String> {
     let url = assert_public_web_url(url_value.trim())?.to_string();
     assert_url_not_blocked(&url)?;
     let cache_key = format!("{url}\n{}", max_chars_value.max(2000).min(30000));
     if let Some(cached) = cached_web_value("page", &cache_key) {
         return Ok(cached);
+    }
+    // PDF 判定前置（对齐 Electron directWasPdf）：URL 路径 / Content-Type /
+    // Content-Disposition 任一命中即 PDF。PDF 必须走直抓（渲染回退拿不到文本层），
+    // 所以在进渲染回退之前就分流。
+    let looks_like_pdf = {
+        let pathname = reqwest::Url::parse(&url)
+            .map(|u| u.path().to_lowercase())
+            .unwrap_or_else(|_| url.to_lowercase());
+        pathname.ends_with(".pdf")
+    };
+    // 默认路径：隐藏 WebView 真实渲染（对齐用户直觉——百科/维基/新闻普遍
+    // JS 渲染或风控壳页，直抓经常只拿到 4.4KB 挑战壳）。渲染失败再降级直抓。
+    if !looks_like_pdf {
+        if let Ok(content) = render_public_webpage_locally(&url, max_chars_value).await {
+            store_web_value("page", &cache_key, &content, 30 * 60 * 1000, 240);
+            record_web_success(&url);
+            return Ok(content);
+        }
+        // 渲染失败（无 AppHandle/窗口创建失败/正文过短）→ 落直抓兜底。
     }
     match fetch_public_page(&url).await {
         Ok(response) => {
@@ -1317,16 +1415,143 @@ pub async fn fetch_public_webpage(url_value: &str, max_chars_value: u64) -> Resu
                     if direct_was_pdf {
                         Err(error)
                     } else {
-                        Err(format!("{error}；本地渲染解析失败：Tauri 版暂无无头渲染回退"))
+                        // 渲染已在函数开头试过（默认路径），这里只可能是
+                        // 「渲染失败→直抓也失败」的二次失败：合并报错，
+                        // 不再重复渲染（避免白等 20s）。
+                        Err(format!("{error}；本地渲染解析失败（开头已试过）"))
                     }
                 }
             }
         }
         Err(error) => {
             record_web_failure(&url, &error);
-            Err(error)
+            // 直抓本身失败（DNS/超时/反爬首层）。渲染在函数开头已试过
+            // （默认路径），这里不重复渲染，直接合并报错。
+            let merged = format!("{error}；本地渲染解析失败（开头已试过）");
+            record_web_failure(&url, &merged);
+            Err(merged)
         }
     }
+}
+
+// ── 无头渲染回退（对齐 renderPublicWebpageLocally）────────────────────────────
+
+/// lib.rs setup 时注入的应用句柄（隐藏渲染窗口需要）。
+fn web_app_handle_slot() -> &'static OnceLock<tauri::AppHandle> {
+    static HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+    &HANDLE
+}
+
+/// 由 lib.rs setup 调用一次。
+pub fn set_app_handle(handle: &tauri::AppHandle) {
+    let _ = web_app_handle_slot().set(handle.clone());
+}
+
+/// 隐藏 WebView 真实渲染公开网页并解析正文（对齐 Electron 的 BrowserWindow 回退：
+/// loadURL → 20s 超时 → 450ms 稳定等待 → outerHTML → 文本化 → 销毁）。
+/// 需要 WebView2 runtime（Tauri 本身依赖它，主窗口同款）。
+async fn render_public_webpage_locally(url: &str, max_chars_value: u64) -> Result<String, String> {
+    use tauri::Manager;
+    let handle = web_app_handle_slot()
+        .get()
+        .ok_or_else(|| "无应用句柄（web_tools::set_app_handle 未注入）".to_string())?
+        .clone();
+    let parsed = reqwest::Url::parse(url).map_err(|error| format!("渲染地址无效：{error}"))?;
+    let label = format!("lyra-render-{}", crate::state::now_ms());
+    let builder = tauri::WebviewWindowBuilder::new(&handle, &label, tauri::WebviewUrl::External(parsed))
+        .title("lyra-render")
+        .visible(false)
+        .inner_size(1024.0, 768.0)
+        .resizable(false)
+        .decorations(false)
+        .skip_taskbar(true);
+    let window = builder
+        .build()
+        .map_err(|error| format!("渲染窗口创建失败：{error}"))?;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        // 等 WebView2 完成首帧加载。固定等待之外再轮询正文出现——
+        // 百度/搜狗这类风控壳页要先执行挑战 JS（heicha acs-token）再异步注入正文，
+        // 纯等 2.5s 可能撞上壳页；轮询 readyState + 正文长度，最长 15s。
+        let mut html = String::new();
+        let mut challenge_done = false;
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+            let tx_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+            let tx_slot_ref = tx_slot.clone();
+            window
+                .eval_with_callback(
+                    "(function(){ try { var h = document.documentElement ? document.documentElement.outerHTML : \"\"; window.__lyraCb(JSON.stringify({ ready: document.readyState, title: document.title || \"\", len: h.length, html: h })); } catch (e) { window.__lyraCb(String(e)); } })()",
+                    move |value| {
+                        if let Some(sender) = tx_slot_ref.lock().unwrap().take() {
+                            let _ = sender.send(value);
+                        }
+                    },
+                )
+                .map_err(|error| format!("渲染取 HTML 失败：{error}"))?;
+            let raw = tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+                .await
+                .map_err(|_| "渲染取 HTML 回调超时".to_string())?
+                .map_err(|_| "渲染取 HTML 回调丢失".to_string())?;
+            // 回传是 JSON 序列化的字符串（带引号转义）。
+            let decoded: String = serde_json::from_str(&raw).unwrap_or(raw);
+            // 解析 {ready,title,len,html} 结构；失败说明页面异常，取原始值兜底。
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&decoded) {
+                let ready = value.get("ready").and_then(Value::as_str).unwrap_or("");
+                let len = value.get("len").and_then(Value::as_u64).unwrap_or(0);
+                html = value.get("html").and_then(Value::as_str).unwrap_or("").to_string();
+                // 挑战页特征：壳页 len 恒 ~4-5K 且标题是「百度百科」/含挑战脚本。
+                // readyState=complete 且正文显著增长即视为挑战通过。
+                if ready == "complete" && len > 20_000 {
+                    challenge_done = true;
+                    break;
+                }
+                // 非风控页（普通站点）complete + 正常体量即收工。
+                if ready == "complete" && len > 3_000 {
+                    challenge_done = true;
+                    break;
+                }
+            } else {
+                html = decoded;
+                if html.len() > 3_000 {
+                    challenge_done = true;
+                    break;
+                }
+            }
+        }
+        let _ = challenge_done;
+        let title: String = window.title().unwrap_or_default();
+        let final_url: String = window
+            .url()
+            .map(|value| value.to_string())
+            .unwrap_or(url.to_string());
+        // 重定向后的最终地址必须仍落在公开网络（对齐 assertPublicWebUrl(finalUrl)）。
+        if !final_url.starts_with("http://") && !final_url.starts_with("https://") {
+            return Err("渲染后被重定向到非 http(s) 地址".to_string());
+        }
+        Ok::<_, String>((title, final_url, html))
+    })
+    .await;
+    let (title, final_url, html) = match result {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => {
+            let _ = window.destroy();
+            return Err(error);
+        }
+        Err(_) => {
+            let _ = window.destroy();
+            return Err("本地渲染网页超时".into());
+        }
+    };
+    let _ = window.destroy();
+    let content = html_document_to_text(&html);
+    if content.chars().count() < 60 {
+        return Err("本地渲染完成，但正文仍然过短".into());
+    }
+    // 正文落盘：全文写缓存文件，返回摘要（前 2000 字 + 缓存编号 + 总字符数）。
+    let source_kind = web_source_kind(&final_url);
+    let title_text = if title.trim().is_empty() { "未提供标题".to_string() } else { title.trim().to_string() };
+    Ok(cache_webpage_text(&final_url, &title_text, &source_kind, &final_url, &content))
 }
 
 /// 抓取网页证据（对齐 fetchWebpageEvidence）：限定域名校验 + 最终地址复核。
@@ -1358,6 +1583,33 @@ pub fn web_search_returned_no_evidence(result: &str) -> bool {
     result.trim_start().starts_with("<web_search_empty ")
 }
 
+/// 从 <web_search_empty> 的「被过滤候选预览」里提取百科类 URL（最多 3 条），
+/// 用于 runtime_web_status 注入时教模型「直接 fetch 这个 URL，别换词重搜」。
+/// Bing 拆词命中单字字典页时，维基/百度百科候选即使 coverage 低也会被豁免
+/// 规则保留——模型需要明确知道去 fetch 它。
+pub fn web_search_empty_encyclopedia_urls(result: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for line in result.lines() {
+        let trimmed = line.trim();
+        // 预览行格式： "   https://baike.baidu.com/..." 或 "   https://zh.wikipedia.org/..."
+        let Some(rest) = trimmed.strip_prefix("https://") else { continue };
+        let host_end = rest.find('/').unwrap_or(rest.len());
+        let host = &rest[..host_end];
+        let is_encyclopedia = host.contains("baike.baidu.com")
+            || host.contains("wikipedia.org")
+            || host.contains("britannica.com")
+            || host.contains("zh.wikipedia")
+            || host.contains("en.wikipedia");
+        if is_encyclopedia && !urls.contains(&trimmed.to_string()) {
+            urls.push(trimmed.to_string());
+            if urls.len() >= 3 {
+                break;
+            }
+        }
+    }
+    urls
+}
+
 #[allow(dead_code)]
 pub fn web_infrastructure_failed(result: &str) -> bool {
     web_tool_failed(result)
@@ -1369,6 +1621,6 @@ pub fn tool_result_preview(result: &str) -> String {
     result.to_string()
 }
 
-fn iso_timestamp(millis: u128) -> String {
+pub fn iso_timestamp(millis: u128) -> String {
     paper_cache::iso_timestamp(millis)
 }

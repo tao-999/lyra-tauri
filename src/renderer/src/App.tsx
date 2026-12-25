@@ -4,8 +4,6 @@ import type {
   AgentEvent,
   AgentExecutionBlock,
   AgentFilePatch,
-  ChatEvent,
-  ImageGenerationEvent,
   ChatMessage
 } from '../../shared/types'
 import { ActivityBar } from './components/ActivityBar'
@@ -30,8 +28,6 @@ import {
 } from './utils/ui-interaction-activity'
 import {
   applyAgentRuntimeEvents,
-  applyChatStreamEvents,
-  applyImageStreamEvents,
   enqueueDiscreteEvent,
   enqueueStreamEvent,
   materializeStreamEvents,
@@ -308,27 +304,10 @@ export default function App(): React.JSX.Element {
   }, [])
 
   useEffect(() => {
-    const chatStreamQueues = new Map<string, BufferedStreamEvent<ChatEvent>[]>()
     const agentStreamQueues = new Map<string, BufferedStreamEvent<AgentEvent>[]>()
     const agentFilePatchQueues = new Map<string, AgentFilePatch[]>()
     const agentCheckpointIds = new Map<string, string>()
-    const imageStreamQueues = new Map<
-      string,
-      BufferedStreamEvent<ImageGenerationEvent>[]
-    >()
     let streamFlushTimer: number | undefined
-
-    const flushChatRequest = (requestId: string): void => {
-      const events = chatStreamQueues.get(requestId)
-      if (!events?.length) return
-      chatStreamQueues.delete(requestId)
-      const state = useAppStore.getState()
-      const request = state.pending[requestId]
-      if (!request) return
-      state.updateMessage(request.conversationId, request.assistantId, (message) =>
-        applyChatStreamEvents(message, materializeStreamEvents(events))
-      )
-    }
 
     const flushAgentRequest = (requestId: string, checkpointId?: string): void => {
       const events = agentStreamQueues.get(requestId)
@@ -368,18 +347,6 @@ export default function App(): React.JSX.Element {
       }
     }
 
-    const flushImageRequest = (requestId: string): void => {
-      const events = imageStreamQueues.get(requestId)
-      if (!events?.length) return
-      imageStreamQueues.delete(requestId)
-      const state = useAppStore.getState()
-      const request = state.pending[requestId]
-      if (!request) return
-      state.updateMessage(request.conversationId, request.assistantId, (message) =>
-        applyImageStreamEvents(message, materializeStreamEvents(events))
-      )
-    }
-
     const flushStreamQueues = (force = false): void => {
       streamFlushTimer = undefined
       if (!force && isChatScrollActive()) return
@@ -391,13 +358,11 @@ export default function App(): React.JSX.Element {
         )
         return
       }
-      for (const requestId of [...chatStreamQueues.keys()]) flushChatRequest(requestId)
       const agentRequestIds = new Set([
         ...agentStreamQueues.keys(),
         ...agentFilePatchQueues.keys()
       ])
       for (const requestId of agentRequestIds) flushAgentRequest(requestId)
-      for (const requestId of [...imageStreamQueues.keys()]) flushImageRequest(requestId)
     }
 
     const scheduleStreamFlush = (): void => {
@@ -410,13 +375,21 @@ export default function App(): React.JSX.Element {
       )
     }
 
+    // 流式文本快车道：chunk/reasoning/tool_progress 是用户的主体视觉反馈，
+    // 按 ~15fps 合并直写 store，不再让位滚动/输入/交互门（否则正文冻结后
+    // 一次性 dump，视觉上就是闪现）。滚动冲突由 ChatPanel 一侧兜底：底部
+    // 锚定自动跟随 + userScrolling 期间严禁程序写 scrollTop。离散事件
+    // （工具结果/文件补丁/终态）仍走 scheduleStreamFlush 的低优先级通道。
+    const scheduleTextFlush = (): void => {
+      if (streamFlushTimer !== undefined) return
+      streamFlushTimer = window.setTimeout(() => flushStreamQueues(true), 64)
+    }
+
     const unsubscribeChatScrollActivity = subscribeChatScrollActivity((active) => {
       if (active || streamFlushTimer !== undefined) return
       if (
-        chatStreamQueues.size === 0 &&
         agentStreamQueues.size === 0 &&
-        agentFilePatchQueues.size === 0 &&
-        imageStreamQueues.size === 0
+        agentFilePatchQueues.size === 0
       ) {
         return
       }
@@ -429,79 +402,6 @@ export default function App(): React.JSX.Element {
     window.addEventListener('pointerdown', markPointerInteraction, true)
     window.addEventListener('keydown', markKeyboardInteraction, true)
     window.addEventListener('wheel', markWheelInteraction, { capture: true, passive: true })
-
-    const unsubscribeChat = window.localAgent.chat.onEvent((event) => {
-      if (event.type === 'chunk' || event.type === 'reasoning') {
-        const queue = chatStreamQueues.get(event.requestId) ?? []
-        enqueueStreamEvent(queue, event)
-        chatStreamQueues.set(event.requestId, queue)
-        scheduleStreamFlush()
-        return
-      }
-      flushChatRequest(event.requestId)
-      const state = useAppStore.getState()
-      const request = state.pending[event.requestId]
-      if (!request) return
-      state.updateMessage(request.conversationId, request.assistantId, (message) => {
-        if (event.type === 'status' || event.type === 'tool') {
-          const agentBlocks = updateAgentBlocks(
-            message,
-            {
-              requestId: event.requestId,
-              type: event.type,
-              title: event.title,
-              content: event.content,
-              toolName: event.toolName,
-              toolArgs: event.toolArgs,
-              images: event.images,
-              prompt: event.prompt
-            }
-          )
-          return {
-            ...message,
-            meta: event.title || event.content || message.meta,
-            agentBlocks
-          }
-        }
-        if (event.type === 'context') {
-          return {
-            ...message,
-            contextState: event.contextState ?? message.contextState,
-            usage: event.usage ?? message.usage
-          }
-        }
-        if (event.type === 'error') {
-          const completedAt = Date.now()
-          return {
-            ...message,
-            status: 'error',
-            content: message.content || event.content || '请求失败',
-            completedAt,
-            agentBlocks: settleExecutionBlocks(message.agentBlocks, 'error', completedAt)
-          }
-        }
-        const completedAt = Date.now()
-        return {
-          ...message,
-          status: 'done',
-          meta: event.content || message.meta,
-          completedAt,
-          usage: event.usage ?? message.usage,
-          agentBlocks: settleExecutionBlocks(message.agentBlocks, 'done', completedAt)
-        }
-      })
-      if (event.usage && !event.usage.estimated) {
-        state.addTokenUsageRecord({
-          id: `chat:${event.requestId}`,
-          timestamp: Date.now(),
-          model: request.model,
-          provider: request.provider,
-          kind: 'chat',
-          ...event.usage
-        })
-      }
-      if (event.type === 'done' || event.type === 'error') state.clearPending(event.requestId)
-    })
 
     const unsubscribeAgent = window.localAgent.agent.onEvent((event) => {
       if (event.type === 'file_change' && event.filePatches?.length) {
@@ -523,7 +423,7 @@ export default function App(): React.JSX.Element {
         const queue = agentStreamQueues.get(event.requestId) ?? []
         enqueueStreamEvent(queue, event)
         agentStreamQueues.set(event.requestId, queue)
-        scheduleStreamFlush()
+        scheduleTextFlush()
         return
       }
 
@@ -574,147 +474,6 @@ export default function App(): React.JSX.Element {
       }
     })
 
-    const unsubscribeImage = window.localAgent.image.onEvent((event) => {
-      if (event.type === 'chunk' || event.type === 'reasoning') {
-        const queue = imageStreamQueues.get(event.requestId) ?? []
-        enqueueStreamEvent(queue, event)
-        imageStreamQueues.set(event.requestId, queue)
-        scheduleStreamFlush()
-        return
-      }
-      flushImageRequest(event.requestId)
-      const state = useAppStore.getState()
-      const request = state.pending[event.requestId]
-      if (!request) return
-      state.trackImageBatch(event.requestId, event)
-      state.updateMessage(request.conversationId, request.assistantId, (message) => {
-        if (event.type === 'status') {
-          if (event.content?.includes('图片队列')) {
-            return message
-          }
-          const title = event.content?.includes('扩写')
-            ? '扩写英文 Prompt'
-            : event.content?.includes('卸载')
-              ? '切换图片模型'
-              : event.content?.includes('队列')
-                ? '图片生成队列'
-                : '准备图片生成'
-          return {
-            ...message,
-            meta: event.content || message.meta,
-            agentBlocks: updateAgentBlocks(message, {
-              requestId: event.requestId,
-              type: 'status',
-              title,
-              content: event.content
-            })
-          }
-        }
-        if (event.type === 'progress') {
-          const now = Date.now()
-          const blocks = message.agentBlocks ?? []
-          let runningIndex = -1
-          for (let index = blocks.length - 1; index >= 0; index -= 1) {
-            const block = blocks[index]
-            if (block.type === 'operation' && block.status === 'running') {
-              runningIndex = index
-              break
-            }
-          }
-          return {
-            ...message,
-            meta: event.content || message.meta,
-            agentBlocks:
-              runningIndex >= 0
-                ? blocks.map((block, index) =>
-                    index === runningIndex && block.type === 'operation'
-                      ? { ...block, title: '生成图片', detail: event.content }
-                      : block
-                  )
-                : [
-                    ...blocks,
-                    {
-                      id: crypto.randomUUID(),
-                      type: 'operation' as const,
-                      title: '生成图片',
-                      detail: event.content,
-                      status: 'running' as const,
-                      startedAt: now
-                    }
-                  ]
-          }
-        }
-        if (event.type === 'prompt') {
-          return {
-            ...message,
-            meta: event.content || '英文 Prompt 已生成',
-            content: message.content || event.enhancedPrompt || '',
-            usage: event.usage
-          }
-        }
-        if (event.type === 'error') {
-          return {
-            ...message,
-            status: 'error',
-            meta: event.content || '图片生成失败',
-            content:
-              message.content ||
-              (event.enhancedPrompt
-                ? `**英文 Prompt**\n\n${event.enhancedPrompt}`
-                : event.content || '图片生成失败'),
-            completedAt: Date.now(),
-            agentBlocks: settleExecutionBlocks(message.agentBlocks, 'error')
-          }
-        }
-        const completedAt = Date.now()
-        const settledBlocks = settleExecutionBlocks(
-          message.agentBlocks,
-          'done',
-          completedAt
-        ) ?? []
-        return {
-          ...message,
-          status: 'done',
-          meta: event.content || '图片生成完成',
-          content: [
-            event.content ? `**生成配置**：${event.content}` : '',
-            event.enhancedPrompt ? `**英文 Prompt**\n\n${event.enhancedPrompt}` : message.content
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
-          attachments: event.images ?? [],
-          completedAt,
-          usage: event.usage,
-          agentBlocks: event.images?.length
-            ? [
-                ...settledBlocks,
-                {
-                  id: crypto.randomUUID(),
-                  type: 'image' as const,
-                  images: event.images,
-                  title: '生成图片',
-                  prompt: event.enhancedPrompt,
-                  createdAt: completedAt
-                }
-              ]
-            : settledBlocks
-        }
-      })
-      if (event.type === 'done' || event.type === 'error') {
-        state.clearPending(event.requestId)
-        state.clearImageBatch(event.requestId)
-      }
-      if (event.usage && !event.usage.estimated) {
-        state.addTokenUsageRecord({
-          id: `image:${event.requestId}`,
-          timestamp: Date.now(),
-          model: request.model,
-          provider: request.provider,
-          kind: 'image',
-          ...event.usage
-        })
-      }
-    })
     return () => {
       if (streamFlushTimer !== undefined) window.clearTimeout(streamFlushTimer)
       flushStreamQueues(true)
@@ -722,9 +481,7 @@ export default function App(): React.JSX.Element {
       window.removeEventListener('pointerdown', markPointerInteraction, true)
       window.removeEventListener('keydown', markKeyboardInteraction, true)
       window.removeEventListener('wheel', markWheelInteraction, true)
-      unsubscribeChat()
       unsubscribeAgent()
-      unsubscribeImage()
     }
   }, [])
 

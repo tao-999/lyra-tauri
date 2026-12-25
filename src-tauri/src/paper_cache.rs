@@ -29,6 +29,10 @@ pub fn paper_cache_directory() -> PathBuf {
     std::env::temp_dir().join(PAPER_CACHE_DIRECTORY_NAME)
 }
 
+pub fn web_cache_directory() -> PathBuf {
+    std::env::temp_dir().join("star-companion-web-cache")
+}
+
 fn metadata_path(root: &Path, cache_id: &str) -> PathBuf {
     root.join(format!("{cache_id}.json"))
 }

@@ -3,9 +3,7 @@
 import type {
   AgentEvent,
   AgentExecutionBlock,
-  ChatEvent,
-  ChatMessage,
-  ImageGenerationEvent
+  ChatMessage
 } from '../../shared/types'
 
 export function isToolResultEvent(event: AgentEvent): boolean {
@@ -422,31 +420,6 @@ export function materializeStreamEvents<T extends StreamEvent>(
   }))
 }
 
-export function applyChatStreamEvents(message: ChatMessage, events: ChatEvent[]): ChatMessage {
-  return events.reduce((current, event) => {
-    if (event.type === 'chunk') {
-      return {
-        ...current,
-        content: `${current.content}${event.content ?? ''}`,
-        agentBlocks: appendStreamingResponseBlock(current, event.content ?? '')
-      }
-    }
-    if (event.type === 'reasoning') {
-      return {
-        ...current,
-        meta: event.title || event.content || current.meta,
-        agentBlocks: updateAgentBlocks(current, {
-          requestId: event.requestId,
-          type: 'reasoning',
-          title: event.title,
-          content: event.content
-        })
-      }
-    }
-    return current
-  }, message)
-}
-
 export function applyAgentStreamEvents(
   message: ChatMessage,
   events: AgentEvent[]
@@ -541,36 +514,6 @@ export function applyAgentRuntimeEvents(
         agentBlocks,
         checkpointId: checkpointId ?? current.checkpointId,
         usage: event.usage ?? current.usage
-      }
-    }
-    return current
-  }, message)
-}
-
-export function applyImageStreamEvents(
-  message: ChatMessage,
-  events: ImageGenerationEvent[]
-): ChatMessage {
-  return events.reduce((current, event) => {
-    if (event.type === 'reasoning') {
-      return {
-        ...current,
-        agentBlocks: updateAgentBlocks(current, {
-          requestId: event.requestId,
-          type: 'reasoning',
-          content: event.content
-        })
-      }
-    }
-    if (event.type === 'chunk') {
-      return {
-        ...current,
-        content: `${current.content}${event.content ?? ''}`,
-        agentBlocks: updateAgentBlocks(current, {
-          requestId: event.requestId,
-          type: 'chunk',
-          content: event.content
-        })
       }
     }
     return current

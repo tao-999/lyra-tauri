@@ -7,8 +7,6 @@ import type {
   AgentEvent,
   AgentGuideRequest,
   AgentStartRequest,
-  ChatEvent,
-  ChatStartRequest,
   CodeRunRequest,
   CommandEvent,
   CommandRequest,
@@ -241,13 +239,6 @@ const api = {
     stop: (requestId: string, baseUrl: string) => invoke<boolean>('image_stop', { requestId, baseUrl }),
     onEvent: (callback: (event: ImageGenerationEvent) => void) =>
       bufferedEvents('image:event', callback, new Set(['chunk', 'reasoning']))
-  },
-  chat: {
-    start: (request: ChatStartRequest) => invoke<boolean>('chat_start', { request }),
-    stop: (requestId: string) => invoke<boolean>('chat_stop', { requestId }),
-    interruptRepetition: (requestId: string) => invoke<boolean>('chat_interrupt_repetition', { requestId }),
-    onEvent: (callback: (event: ChatEvent) => void) =>
-      bufferedEvents('chat:event', callback, new Set(['chunk', 'reasoning']))
   },
   agent: {
     start: (request: AgentStartRequest) => invoke<boolean>('agent_start', { request }),

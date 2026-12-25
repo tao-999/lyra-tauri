@@ -76,6 +76,107 @@ fn acknowledge_user_edit_lock(root: &str, file_path: &str) {
     }
 }
 
+/// 本轮已读文件登记（对齐 Electron 版 readFileFingerprints + requireReadBeforeEdit）：
+/// write_file 整写覆盖已存在的非空文件时，本轮必须读过它（或显式 overwrite=true），
+/// 否则拒绝——防止模型没看内容就盲写覆盖。
+fn read_file_marks() -> &'static Mutex<HashMap<String, std::collections::HashSet<String>>> {
+    static MARKS: OnceLock<Mutex<HashMap<String, std::collections::HashSet<String>>>> = OnceLock::new();
+    MARKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn note_read_file(root: &str, file_path: &str) {
+    let normalized = std::path::Path::new(root).join(file_path).to_string_lossy().to_lowercase();
+    if let Ok(mut marks) = read_file_marks().lock() {
+        marks.entry(root.to_string()).or_default().insert(normalized);
+    }
+}
+
+pub fn clear_read_file_marks(root: &str) {
+    if let Ok(mut marks) = read_file_marks().lock() {
+        marks.remove(root);
+    }
+}
+
+fn was_read_this_run(root: &str, file_path: &str) -> bool {
+    let normalized = std::path::Path::new(root).join(file_path).to_string_lossy().to_lowercase();
+    read_file_marks()
+        .lock()
+        .ok()
+        .and_then(|marks| marks.get(root).map(|set| set.contains(&normalized)))
+        .unwrap_or(false)
+}
+
+/// write_file 整写覆盖守卫（对齐 Electron agent.ts requireReadBeforeEdit 的 write_file 分支）：
+/// 目标已存在且非空、本轮未读过、又没传 overwrite=true 时拒绝执行。
+pub fn check_write_overwrite(root: &str, args: &Value) -> Result<(), String> {
+    let Some(path) = args.get("path").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if args.get("overwrite").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(());
+    }
+    let resolved = crate::tools::resolve_workspace_path(root, path);
+    let Ok(metadata) = std::fs::metadata(&resolved) else {
+        return Ok(());
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Ok(());
+    }
+    if was_read_this_run(root, path) {
+        return Ok(());
+    }
+    let line_count = std::fs::read_to_string(&resolved)
+        .ok()
+        .map(|text| text.lines().count())
+        .unwrap_or(0);
+    Err(format!(
+        "write_file 未执行：{path} 已存在且有 {line_count} 行内容，而本轮还未 read_file。整写覆盖请先 read_file 读取目标文件确认内容，或在参数中传 overwrite=true 明确替换。"
+    ))
+}
+
+/// 终端工具实时输出回调（对齐 Electron agent.ts 的 tool_progress 发射）：
+/// 长命令执行期间逐行发出 tool_progress 事件，渲染层操作块实时追加输出。
+/// 回调表按 requestId 登记，工具执行完毕后清除。
+type ToolProgressEmitter = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+fn tool_progress_emitters() -> &'static Mutex<HashMap<String, ToolProgressEmitter>> {
+    static EMITTERS: OnceLock<Mutex<HashMap<String, ToolProgressEmitter>>> = OnceLock::new();
+    EMITTERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_tool_progress_emitter(request_id: &str, emitter: ToolProgressEmitter) {
+    tool_progress_emitters().lock().unwrap().insert(request_id.to_string(), emitter);
+}
+
+pub fn clear_tool_progress_emitter(request_id: &str) {
+    tool_progress_emitters().lock().unwrap().remove(request_id);
+}
+
+pub fn emit_tool_progress(request_id: &str, tool_call_id: &str, output: &str) {
+    if let Some(emitter) = tool_progress_emitters().lock().ok().and_then(|emitters| emitters.get(request_id).cloned()) {
+        emitter(tool_call_id, output);
+    }
+}
+
+/// 当前活跃 tool_call_id（终端流式输出按此关联到操作块）：每次工具执行前
+/// 由 agent/chat 侧登记，执行完清除。空串表示无活跃调用。
+fn active_tool_call_ids() -> &'static Mutex<HashMap<String, String>> {
+    static IDS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    IDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_active_tool_call(request_id: &str, tool_call_id: &str) {
+    active_tool_call_ids().lock().unwrap().insert(request_id.to_string(), tool_call_id.to_string());
+}
+
+pub fn clear_active_tool_call(request_id: &str) {
+    active_tool_call_ids().lock().unwrap().remove(request_id);
+}
+
+pub fn active_tool_call(request_id: &str) -> String {
+    active_tool_call_ids().lock().ok().and_then(|ids| ids.get(request_id).cloned()).unwrap_or_default()
+}
+
 fn send(app: &AppHandle, request_id: &str, payload: Value) {
     let mut event = payload;
     if let Some(object) = event.as_object_mut() {
@@ -84,7 +185,9 @@ fn send(app: &AppHandle, request_id: &str, payload: Value) {
     emit_event(app, "agent:event", event);
 }
 
-fn host_time_context() -> String {
+/// 宿主时间上下文（对齐 hostTimeContext）：拼在 current_task 尾部，
+/// 与 system 首部的分钟级时间戳不同，它随每轮变化、不破坏前缀缓存。
+pub fn host_time_context() -> String {
     let now = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
     format!(
         "<host_runtime_context source=\"host_os_clock\" authoritative=\"true\">\n宿主系统当前时间：{now}（Asia/Shanghai）。此时间由正在运行应用的本机时钟直接提供，不是模型推断结果。禁止自行猜测当前日期。\n</host_runtime_context>"
@@ -119,6 +222,18 @@ fn format_text_attachment_for_model(attachment: &Value) -> String {
 /// 模式与权限说明；objective / 宿主时间 / 资料索引一律走尾部消息，避免破坏前缀缓存。
 fn build_system_prompt(request: &Value) -> String {
     let mut parts: Vec<String> = Vec::new();
+    // 会话唯一标记：钉在 system 最开头（Basalt frontend 只认这个位置为不破坏
+    // 前缀缓存的 header）。Basalt 会话缓存按 prompt 前缀匹配停靠的 KV——两个
+    // 会话共享同一 system+tools 前缀就会撞车，旧会话的 KV 残影会渗进新会话
+    // （build.ps1 事故：6063 = 3050 前缀 + ~2700 残影 + ~300 新问题）。每会话
+    // 前缀唯一后，停靠 KV 只会匹配自己的会话。
+    let conv_id = request
+        .get("session")
+        .and_then(|session| session.get("conversationId"))
+        .and_then(Value::as_str)
+        .or_else(|| request.get("conversationId").and_then(Value::as_str))
+        .unwrap_or("anonymous");
+    parts.push(format!("<!-- lyra-conv:{conv_id} -->"));
     if let Some(instructions) = request.get("instructions").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
         parts.push(instructions.to_string());
     }
@@ -154,29 +269,34 @@ fn build_system_prompt(request: &Value) -> String {
     let workspace_root = request.get("workspaceRoot").and_then(Value::as_str).unwrap_or(".");
     let workspace_line = format!("当前工作区：{workspace_root}");
     let permission_line = format!("当前权限模式：{permission_mode}。{model_tool_scope_instruction}");
-    parts.push(
-        [
-            "你是运行在个人电脑中的 Lyra。当前为自主 Agent 模式：程序不规定理解、Tasks 或执行阶段，也不强制建立任务清单。update_tasks 与当前权限允许的其他工具从首轮起全部开放，请依据用户目标自行决定是否建立清单、调用顺序和结束时机。",
-            "只处理最后一个 <current_task>，历史内容仅作参考，禁止重新执行已经完成的旧任务。",
-            workspace_line.as_str(),
-            // 分钟级时间戳与实时文件清单都不得写入 system 消息：它们会破坏后端逐位比较的
-            // 自动前缀缓存，实时时间与 CWD 资料索引一律由尾部消息提供。
-            "系统当前时间以最后一条用户消息末尾的 <host_runtime_context> 块（本机时钟注入）为准，回答时效信息时严禁自行猜测。",
-            "本地资料索引（CWD 项目文件路径清单）随每次请求的最后一条消息单独给出，检索前请先读它。",
-            "工具调用必须使用工具列表中的真实函数名与符合 JSON Schema 的参数。工具执行结果属于当前任务上下文，请结合结果自主继续或结束。",
-            permission_line.as_str(),
-            if root_access {
-                "文件工具可用绝对路径读写本机任意位置，命令也不受 CWD 限制。删除文件、删除目录及包含删除逻辑的命令始终需要用户确认。"
-            } else if delete_needs_approval {
-                "全部文件与命令工具只能在当前 CWD 内运行。删除文件、删除目录及包含删除逻辑的命令始终需要用户确认。"
-            } else {
-                "全部文件与命令工具只能在当前 CWD 内运行。当前权限下所有操作直接执行，不会弹出确认。"
-            },
-            "用户未表达写入意图时不得修改文件。文件工具路径使用工作区相对路径。",
-            "任务完成后直接给出简洁结果并结束，禁止等待下一个任务。"
-        ]
-        .join("\n")
-    );
+    let body_parts: Vec<Option<&str>> = vec![
+        Some("你是运行在个人电脑中的 Lyra。当前为自主 Agent 模式：程序不规定理解、Tasks 或执行阶段，也不强制建立任务清单。update_tasks 与当前权限允许的其他工具从首轮起全部开放，请依据用户目标自行决定是否建立清单、调用顺序和结束时机。"),
+        Some("只处理最后一个 <current_task>，历史内容仅作参考，禁止重新执行已经完成的旧任务。"),
+        Some("最近若干轮对话与工具记录已随上下文连续携带在 <current_task> 之前，请直接依据上下文引用，无需 grep 会话历史。"),
+        Some(workspace_line.as_str()),
+        // 分钟级时间戳与实时文件清单都不得写入 system 消息：它们会破坏后端逐位比较的
+        // 自动前缀缓存，实时时间与 CWD 资料索引一律由尾部消息提供。
+        Some("系统当前时间以最后一条用户消息末尾的 <host_runtime_context> 块（本机时钟注入）为准，回答时效信息时严禁自行猜测。"),
+        Some("本地资料索引（CWD 项目文件路径清单）随每次请求的最后一条消息单独给出，检索前请先读它。"),
+        Some("工具调用必须使用工具列表中的真实函数名与符合 JSON Schema 的参数。工具执行结果属于当前任务上下文，请结合结果自主继续或结束。"),
+        Some(permission_line.as_str()),
+        Some(if root_access {
+            "文件工具可用绝对路径读写本机任意位置，命令也不受 CWD 限制。删除文件、删除目录及包含删除逻辑的命令始终需要用户确认。"
+        } else if delete_needs_approval {
+            "全部文件与命令工具只能在当前 CWD 内运行。删除文件、删除目录及包含删除逻辑的命令始终需要用户确认。"
+        } else {
+            "全部文件与命令工具只能在当前 CWD 内运行。当前权限下所有操作直接执行，不会弹出确认。"
+        }),
+        Some("用户未表达写入意图时不得修改文件。文件工具路径使用工作区相对路径。"),
+        Some("任务完成后直接给出简洁结果并结束，禁止等待下一个任务。"),
+    ];
+    // body_parts 全部是 Some(&str)（历史段落恒在），join 即完整 system 正文。
+    let body = body_parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    parts.push(body);
     parts.join("\n\n")
 }
 
@@ -269,7 +389,8 @@ pub fn read_local_source_content(workspace_root: &str, archive: &[Value], source
 
 /// 本地资料索引（对齐 buildLocalResourceIndex）：CWD 文件清单 + 历史虚拟路径，
 /// 作为最高优先级资料源注入首轮 user 消息。
-fn build_local_resource_index(workspace_root: &str, archive: &[Value]) -> String {
+/// history_enabled=false 时 @history/ 区段标记不可用（对齐 agent.ts:345-356）。
+fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_enabled: bool) -> String {
     let mut paths: Vec<String> = Vec::new();
     fn walk(root: &std::path::Path, base: &std::path::Path, paths: &mut Vec<String>) {
         if paths.len() >= 320 {
@@ -311,8 +432,12 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value]) -> String
     let mut lines: Vec<String> = vec![
         "<local_resource_index priority=\"highest\" search=\"grep\" read=\"read_file\">".to_string(),
         format!("CWD：{workspace_root}"),
-        "本地资料优先级：最高。必须先 grep 全局检索本地资料；只有本地零命中或读取后证据仍不足，才考虑 search_web。".to_string(),
-        "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件、会话历史虚拟文件与 60 分钟论文缓存。除非用户明确限定单个文件，禁止先把 grep.include_pattern 收窄到当前文件。".to_string(),
+        "本地资料优先级：最高。检索时优先 grep 全局本地资料；只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
+        if history_enabled {
+            "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件、会话历史虚拟文件与 60 分钟论文缓存。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
+        } else {
+            "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件与 60 分钟论文缓存；用户已关闭会话历史读取，@history/ 虚拟文件不可用。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
+        },
         "排序与读取规则：grep.order=desc 用于优先定位文件靠后的最新剧情，grep.order=asc 用于优先定位文件靠前的久远剧情，默认 asc。每个命中只带前后各 1 行窗口；确认相关后，把命中的 path 与 around_line 交给 read_file 继续读取。".to_string(),
         format!("项目文件路径（{}{}）：", paths.len(), if paths.len() >= 320 { "+" } else { "" }),
     ];
@@ -321,11 +446,15 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value]) -> String
     } else {
         lines.extend(paths);
     }
-    lines.push(format!("会话历史虚拟路径（{}）：", history_paths.len()));
-    if history_paths.is_empty() {
-        lines.push("[当前会话历史资料库为空]".to_string());
+    if history_enabled {
+        lines.push(format!("会话历史虚拟路径（{}）：", history_paths.len()));
+        if history_paths.is_empty() {
+            lines.push("[当前会话历史资料库为空]".to_string());
+        } else {
+            lines.extend(history_paths);
+        }
     } else {
-        lines.extend(history_paths);
+        lines.push("会话历史虚拟路径：用户已关闭会话历史读取".to_string());
     }
     lines.push("论文缓存虚拟路径：@papers/<grep 返回的 cacheId>.txt".to_string());
     lines.push("</local_resource_index>".to_string());
@@ -334,7 +463,7 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value]) -> String
 
 /// 会话历史归档检索（对齐 grepConversationHistoryArchive）：分词计分、
 /// 按分数与新旧排序，命中带前后各 1 行窗口与可续读的虚拟路径。
-fn grep_conversation_history_archive(archive: &[Value], query: &str, limit: usize, desc: bool) -> String {
+pub fn grep_conversation_history_archive(archive: &[Value], query: &str, limit: usize, desc: bool) -> String {
     let escaped_query = query.trim().replace('"', "&quot;");
     if archive.is_empty() {
         return format!(
@@ -432,13 +561,15 @@ fn take_chars(value: &str, count: usize) -> String {
 }
 
 /// 工具调用的展示标题与详情（对齐 describeToolCall）：渲染层操作块直接消费。
-fn describe_tool_call(name: &str, args: &Value, history_enabled: bool) -> (String, String) {
+pub fn describe_tool_call(name: &str, args: &Value, history_enabled: bool) -> (String, String) {
+    // grep 的范围参数在 normalize 后是 include_pattern（path 别名已在
+    // normalize_tool_args 里并入）；find_path 的模式参数是 pattern（glob 是旧别名）。
     let path_value = args
         .get("path")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .or_else(|| args.get("source").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()))
+        .or_else(|| args.get("include_pattern").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()))
         .unwrap_or_default()
         .to_string();
     let pattern = args
@@ -454,7 +585,14 @@ fn describe_tool_call(name: &str, args: &Value, history_enabled: bool) -> (Strin
             format!("正在列出 {} 的文件结构", if path_value.is_empty() { "工作区根目录" } else { path_value.as_str() }),
         ),
         "find_path" => {
-            let glob = take_text(args.get("glob"));
+            let glob = {
+                let primary = take_text(args.get("pattern"));
+                if primary.is_empty() {
+                    take_text(args.get("glob"))
+                } else {
+                    primary
+                }
+            };
             (
                 format!("find_path · {}", if glob.is_empty() { "未指定模式" } else { glob.as_str() }),
                 format!("正在按 {} 查找工作区文件路径", if glob.is_empty() { "未指定模式" } else { glob.as_str() }),
@@ -658,6 +796,36 @@ pub async fn agent_start(app: AppHandle, state: State<'_, AppState>, request: Va
     let stop_flag = state.stop_flag(&request_id);
     stop_flag.store(false, Ordering::SeqCst);
 
+    // 同会话替换：运行中再发第二条消息会起第二个循环，两个循环共享同一条
+    // 会话账本（每轮 register 写回）互相投喂上下文、越滚越大（实测 6k 自喂到
+    // 166k），而渲染层 stop 只打 conversationPendings[0]（最老一条），其余循环
+    // 变成服务端幽灵一直烧卡。新循环启动前把同会话所有未结束的 live 会话
+    // 一并置停——账本带着旧循环的消息，新循环从那里续上。
+    let new_conversation_id = request
+        .get("session")
+        .and_then(|session| session.get("conversationId"))
+        .and_then(Value::as_str)
+        .or_else(|| request.get("conversationId").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string();
+    if !new_conversation_id.is_empty() {
+        let stale_request_ids: Vec<String> = state
+            .live_sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, session)| {
+                session.conversation_id == new_conversation_id
+                    && session.finished_at.is_none()
+                    && **id != request_id
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for stale_id in &stale_request_ids {
+            state.stop_flag(stale_id).store(true, Ordering::SeqCst);
+        }
+    }
+
     // 引导队列。
     state.guidance_queues.lock().unwrap().insert(
         request_id.clone(),
@@ -672,8 +840,10 @@ pub async fn agent_start(app: AppHandle, state: State<'_, AppState>, request: Va
         .to_string();
     user_file_edit_states().lock().unwrap().insert(
         request_id.clone(),
-        UserFileEditState { workspace_root, locks: HashMap::new() },
+        UserFileEditState { workspace_root: workspace_root.clone(), locks: HashMap::new() },
     );
+    // 本轮已读登记随请求重置（write_file 覆盖守卫的 readFilePaths 对齐面）。
+    clear_read_file_marks(&workspace_root);
 
     // 渲染层重载后接回运行中会话：登记环形缓冲。
     if let Some(session) = request.get("session").filter(|value| value.is_object()) {
@@ -832,9 +1002,14 @@ async fn compact_before_next_model_request(
         "type": "context",
         "usage": tracker.visible_usage(),
         "contextState": {
-            "usedTokens": crate::llm::estimate_messages_context_tokens(messages),
+            // 上下文计数不估算：压缩后的新占用要等下一次请求的 live 实测（≤250ms）；
+            // 在那之前环停留上一次实测值。
+            "usedTokens": tracker
+                .latest_context_state()
+                .and_then(|state| state.get("usedTokens").cloned())
+                .unwrap_or_else(|| json!(0)),
             "limitTokens": limit_tokens,
-            "estimated": true,
+            "estimated": false,
             "compacting": false,
             "updatedAt": now_ms()
         }
@@ -890,7 +1065,22 @@ async fn run_agent(
     // + <current_task> 尾部任务消息。objective 必须作为最后一条 user 消息出现，
     // 否则模型看到的对话结尾仍是上一轮旧请求，会回答历史问题。
     let objective = request.get("objective").and_then(Value::as_str).unwrap_or_default();
-    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": build_system_prompt(request) })];
+    let system_prompt = build_system_prompt(request);
+    // ── 全链路追踪：请求入口 ──
+    crate::llm::trace(&format!(
+        "[agent.start] objective={} | conv={} | permissionMode={} | ws={} | historyEnabled={} | webSearch={} | skills={} | contextMessages={} | attachments={}",
+        crate::llm::trace_cut(objective, 120),
+        request.get("session").and_then(|s| s.get("conversationId")).and_then(Value::as_str).unwrap_or("?"),
+        permission_mode,
+        workspace_root,
+        request.get("historyEnabled").and_then(Value::as_bool).unwrap_or(true),
+        request.get("webSearch").and_then(Value::as_bool).unwrap_or(true),
+        request.get("skills").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+        request.get("contextMessages").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+        request.get("attachments").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0),
+    ));
+    crate::llm::trace(&format!("[system_prompt] {} chars: {}", system_prompt.len(), crate::llm::trace_cut(&system_prompt, 400)));
+    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
     for (index, message) in request
         .get("contextMessages")
         .and_then(Value::as_array)
@@ -959,15 +1149,71 @@ async fn run_agent(
     if !attachment_images.is_empty() {
         current_task_message["images"] = json!(attachment_images);
     }
-    messages.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
-    messages.push(current_task_message);
+    // 会话账本续用（对齐 agent.ts ~3623-3661）：命中时丢弃刚重建的散文历史，
+    // 改以上轮完整数组为底——账本携带全部 tool_calls 与 tool 结果，只刷新首部
+    // system、清理旧 boundary、补悬空 tool 回合收尾，再追加本轮任务。渲染层
+    // 历史只有散文（role+content），没有账本的话每次新消息模型都会失去工具
+    // 调用记忆，只剩悬空的「我打算查 X」范本没有结论，从头重新探索。
+    // 对齐 agent.ts ~3556：agent 模式的 conversationId 嵌在 session 里
+    // （chat.start 的 payload 才是顶层），读错路径会让键恒空——账本与前缀
+    // 冻结在所有会话上空转，前缀缓存也永不命中。
+    let conversation_key = request
+        .get("session")
+        .and_then(|session| session.get("conversationId"))
+        .and_then(Value::as_str)
+        .or_else(|| request.get("conversationId").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string();
+    let ledger_key = if conversation_key.is_empty() { String::new() } else { format!("agent:{conversation_key}") };
+    // 连续上下文恒开启：账本携带全部 tool_calls 与 tool 结果，前缀逐字节延续。
+    let continued_ledger = if !ledger_key.is_empty() {
+        crate::llm::take_conversation_ledger(&ledger_key)
+    } else {
+        None
+    };
+    let ledger_hit_for_trace = continued_ledger.is_some();
+    if let Some(mut ledger) = continued_ledger {
+        // 就地刷新首部 system（对齐 agent.ts ~3648-3649）
+        if let Some(object) = ledger.first_mut().and_then(Value::as_object_mut) {
+            object.insert("content".into(), json!(system_prompt));
+        }
+        crate::llm::strip_stale_turn_boundaries(&mut ledger);
+        crate::llm::close_dangling_tool_turn(&mut ledger);
+        ledger.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
+        ledger.push(current_task_message);
+        messages = ledger;
+    } else {
+        // 新会话（无 ledger）：对齐 Electron `continuedAgentLedger ?? [system, ...history, TURN_BOUNDARY, currentTask]`
+        // ——此前这里漏了 push，导致新会话的 objective + 附件根本到不了模型！
+        messages.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
+        messages.push(current_task_message);
+    }
+    if !ledger_key.is_empty() {
+        crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+    }
+    // ── 全链路追踪：messages 数组构建结果 ──
+    {
+        let ledger_hit = ledger_hit_for_trace;
+        crate::llm::trace(&format!(
+            "[messages] ledger_key={} | ledger_hit={} | count={} |",
+            ledger_key, ledger_hit, messages.len()
+        ));
+        for (index, message) in messages.iter().enumerate() {
+            let role = message.get("role").and_then(Value::as_str).unwrap_or("?");
+            let content = message.get("content").and_then(Value::as_str).unwrap_or("");
+            crate::llm::trace(&format!("  [{index}] {role}: {}", crate::llm::trace_cut(content, 100)));
+        }
+    }
 
-    // 工具面按权限模式裁剪；generate_image 始终注册（配置缺省时调用返回提示）。
+    // 工具面按权限模式裁剪；generate_image 与 update_tasks 始终注册
+    // （generate_image 配置缺省时调用返回提示；update_tasks 对齐 agent.ts，
+    // 在 runAgent 内无条件注册——系统提示词各权限档都承诺了它）。
     let mut tool_names: Vec<String> = crate::tools::tools_for_permission(&permission_mode)
         .iter()
         .map(|name| name.to_string())
         .collect();
     tool_names.push("generate_image".to_string());
+    tool_names.push("update_tasks".to_string());
     let mut tools: Vec<Value> = crate::tools::tool_definitions(&tool_names)
         .as_array()
         .cloned()
@@ -988,16 +1234,23 @@ async fn run_agent(
 
     // 会话历史归档（渲染层传入的 contextMessages）与本地资料索引：
     // 索引不进账本，只钉在每轮请求副本尾部（对齐 requestMessages.push(localResourceIndex)）。
-    let history_archive: Vec<Value> = request
-        .get("contextMessages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let local_resource_index = if history_archive.is_empty() {
-        None
+    // 历史恒随上下文连续携带（最近 N 条原文进 prompt）；historyEnabled 只决定
+    // 归档是否额外作为 grep 检索目标（@history/ 虚拟路径 + grep 结果并入）。
+    let history_enabled = request.get("historyEnabled").and_then(Value::as_bool).unwrap_or(true);
+    let history_archive: Vec<Value> = if history_enabled {
+        request
+            .get("contextMessages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
     } else {
-        Some(build_local_resource_index(&workspace_root, &history_archive))
+        Vec::new()
     };
+    // 恒建索引：CWD 文件清单是模型唯一的文件感知来源，新会话归档为空但索引
+    // 必须在（Electron 原版恒建；移植版曾把整个索引门在归档非空上，模型被问
+    // 「哪些文件没使用」时手里没有清单，只能凭空幻觉路径）。归档为空时索引
+    // 自然只有文件清单、没有 @history/ 区段。
+    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled));
 
     // 工具结果预算（对齐 toolResultCharBudget）：按模型窗口折算，未知窗口取保守值。
     let tool_result_budget = crate::tools::tool_result_char_budget(crate::llm::model_limit_tokens(&model));
@@ -1006,11 +1259,20 @@ async fn run_agent(
     // 这里不发射，保持 UI 交互一致。
 
     let mut tracker = crate::llm::ContextTracker::new();
+    // 开场基线：上一轮服务端实测 prompt/cached（真实值，非估算）。新消息第一轮
+    // 瘦身/压缩判定与环显示都停留在它上面，本轮 live 实测到达后立即覆盖。
+    if let Some((base_prompt, base_cached, _)) = crate::llm::server_cache_baseline_for(&conversation_key) {
+        tracker.seed_measured_baseline(base_prompt, base_cached);
+    }
     // 上下文窗口溢出的客户端自救次数（对齐 contextWindowSlides）；成功一轮后归零。
     let mut context_window_slides = 0usize;
+    // 实时占用≥85% 触发的「中断→压缩→重发」次数；超过 2 次不再中断，防压缩压不下去时无限循环。
+    let mut compaction_interrupts = 0u32;
     // 跨轮工具调用死循环检测的上一轮签名（对齐 Electron 版 lastToolCallSignature）。
     let mut last_tool_call_signature: Option<String> = None;
-    for _round in 0..MAX_AGENT_ROUNDS {
+    // 语义化死循环检测：（工具名+主目标）→ 连续出现轮数。
+    let mut probe_streaks: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for round in 0..MAX_AGENT_ROUNDS {
         if stop_flag.load(Ordering::SeqCst) {
             return Ok(tracker.visible_usage());
         }
@@ -1022,10 +1284,13 @@ async fn run_agent(
             inject_guidance_messages(&mut messages, &guidance);
         }
 
-        // 请求前上下文瘦身：缩窗切换（同会话上次窗口更大）或估算超 70% 时，
+        // 请求前上下文瘦身：缩窗切换（同会话上次窗口更大）或真实占用超 85% 时，
         // 把老轮次工具结果换成归档占位符——问答正文、任务快照、最新思考全保留。
-        let conversation_key = request.get("conversationId").and_then(Value::as_str).unwrap_or_default().to_string();
-        let evicted = crate::llm::evict_context_before_request(&mut messages, &model, &conversation_key);
+        // 以服务端真实 usage 为准（与 should_compact_context 同阈值同源）。
+        let real_used = tracker.latest_context_state()
+            .filter(|s| !s.get("estimated").and_then(Value::as_bool).unwrap_or(false))
+            .and_then(|s| s.get("usedTokens").and_then(Value::as_u64));
+        let evicted = crate::llm::evict_context_before_request(&mut messages, &model, &conversation_key, real_used);
         if evicted > 0 {
             emit_agent_event(app, state, &request_id, json!({
                 "type": "status",
@@ -1039,16 +1304,59 @@ async fn run_agent(
             compact_before_next_model_request(app, state, &request_id, &mut messages, &model, &mut tracker, stop_flag.clone()).await;
         }
 
-        // 请求副本尾部（对齐 agent.ts requestMessages）：本地资料索引 + Skill 提醒
-        // 只钉在本轮请求副本，不写回账本，否则首条 system 一变整段会话前缀全部重算。
-        let mut request_messages = messages.clone();
-        if let Some(index_text) = &local_resource_index {
-            request_messages.push(json!({ "role": "user", "content": index_text }));
+        // 账本随轮次回写（Electron 靠 JS 数组引用共享，Rust 需显式写回）：
+        // 账本必须携带完整的工具调用记录，否则停止/重发后模型只剩散文历史。
+        if !ledger_key.is_empty() {
+            crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
         }
-        if let Some(reminder) = crate::tools::skill_reminder_block(
-            request.get("skills").unwrap_or(&json!([])),
-        ) {
-            request_messages.push(json!({ "role": "user", "content": reminder }));
+
+        // 请求副本的固定位置注入（对齐 agent.ts requestMessages + 前缀缓存修复）：
+        // 本地资料索引 + Skill 提醒插在「第一条 user 消息（current_task）之后」，
+        // 不追加在末尾——追加在末尾时 INDEX 的位置随每轮 messages 增长而后移，
+        // 渲染后的 token 序列在 current_task 之后立即分叉（INDEX vs assistant），
+        // 服务端前缀缓存每轮只命中 history 段就断了。固定在 task 之后，
+        // 每轮的新消息（assistant/tool）追加在 INDEX 之后，前缀只增不改，缓存逐轮爬坡。
+        //
+        // 关键：用 rposition（最后一条 user）而不是 position（第一条 user）——
+        // runtime_web_status 注入也是 user 消息，每注入一条 rposition 就后移，
+        // INDEX 位置跟着漂移 → 前缀分叉 → 缓存全丢。改用「第一条 user 之后」
+        // 固定锚点：current_task 是 messages 账本里第一条 user，永远不变，
+        // INDEX 永远插在 [1]（current_task 之后），后续 user 消息（web_status）
+        // 追加在末尾不影响 INDEX 位置。
+        let mut request_messages = messages.clone();
+        {
+            let insert_at = request_messages.iter().position(|m| {
+                m.get("role").and_then(Value::as_str) == Some("user")
+            }).map(|pos| pos + 1).unwrap_or(request_messages.len());
+            let mut extras: Vec<Value> = Vec::new();
+            if let Some(index_text) = &local_resource_index {
+                extras.push(json!({ "role": "user", "content": index_text }));
+            }
+            if let Some(reminder) = crate::tools::skill_reminder_block(
+                request.get("skills").unwrap_or(&json!([])),
+            ) {
+                extras.push(json!({ "role": "user", "content": reminder }));
+            }
+            if !extras.is_empty() {
+                // 已经钉过的位置（上一轮的 request_messages 可能已含 INDEX）不重复插入：
+                // 只在 messages 账本里没有 INDEX 时才插入（账本不含 INDEX，安全）。
+                for (offset, extra) in extras.into_iter().enumerate() {
+                    request_messages.insert(insert_at + offset, extra);
+                }
+            }
+        }
+        // ── 全链路追踪：每轮请求副本 ──
+        {
+            let last_user = request_messages.iter().rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                .and_then(|m| m.get("content").and_then(Value::as_str))
+                .unwrap_or("");
+            crate::llm::trace(&format!(
+                "[round {round}] request_messages={} | tools={} | last_user: {}",
+                request_messages.len(),
+                tools_value.as_array().map(|a| a.len()).unwrap_or(0),
+                crate::llm::trace_cut(last_user, 250),
+            ));
         }
 
         // 会话提示词前缀缓存（对齐 takeConversationPrefix/pinConversationPrefix）：
@@ -1095,6 +1403,7 @@ async fn run_agent(
             Some(&tools_value),
             false,
             None,
+            "auto",
             stop_flag.clone(),
             &mut move |content| {
                 emit_agent_event(&chunk_app, state_clone, &chunk_id, json!({ "type": "chunk", "content": content }));
@@ -1112,6 +1421,7 @@ async fn run_agent(
                     "content": format!("流式{channel}通道在最近窗口内出现高比例 n-gram 循环，运行时已自动打断本次生成。")
                 }));
             },
+            &conversation_key,
         )
         .await
         {
@@ -1140,18 +1450,74 @@ async fn run_agent(
                 return Err(error);
             }
         };
+        // ── 全链路追踪：模型返回 ──
+        {
+            let tool_names: Vec<String> = stream_result.tool_calls.iter().filter_map(|call| {
+                call.get("name").and_then(Value::as_str).map(String::from)
+            }).collect();
+            crate::llm::trace(&format!(
+                "[round {round} result] content({}): {} | reasoning({}): {} | tools: [{}]",
+                stream_result.content.len(),
+                crate::llm::trace_cut(&stream_result.content, 250),
+                stream_result.reasoning.len(),
+                crate::llm::trace_cut(&stream_result.reasoning, 250),
+                tool_names.join(", "),
+            ));
+        }
         context_window_slides = 0;
         // 轮末终值：入账 + contextState 事件（对齐 completion.contextTokens 后的 onEvent）。
         if let Some(context_state) = tracker.finish_round(&model, stream_result.usage.as_ref()) {
             emit_agent_event(app, state, &request_id, json!({ "type": "context", "usage": tracker.visible_usage(), "contextState": context_state }));
         }
         if stop_flag.load(Ordering::SeqCst) {
+            // 部分答案写回账本：渲染层展示了它，账本不能缺。
+            if !stream_result.content.is_empty() || !stream_result.reasoning.is_empty() {
+                let mut partial = json!({ "role": "assistant", "content": stream_result.content });
+                if !stream_result.reasoning.is_empty() {
+                    partial["reasoning_content"] = json!(stream_result.reasoning);
+                }
+                messages.push(partial);
+            }
             return Ok(tracker.visible_usage());
+        }
+        // 实时占用达 85%（服务端实测 prompt+generated）：stream 里已就地打断生成，
+        // 用户规则——无论此刻在思考/生成/工具前，只要真实占用过阈值就立刻进压缩逻辑。
+        // 部分输出写回账本（与用户停止同法，渲染层已展示它），压缩后原地重发本轮。
+        if stream_result.compaction_required {
+            if !stream_result.content.is_empty() || !stream_result.reasoning.is_empty() {
+                let mut partial = json!({ "role": "assistant", "content": stream_result.content.clone() });
+                if !stream_result.reasoning.is_empty() {
+                    partial["reasoning_content"] = json!(stream_result.reasoning.clone());
+                }
+                messages.push(partial);
+            }
+            if compaction_interrupts < 2 {
+                compaction_interrupts += 1;
+                tracker.compaction_pending = true;
+                compact_before_next_model_request(
+                    app, state, &request_id, &mut messages, &model, &mut tracker, stop_flag.clone(),
+                )
+                .await;
+                continue;
+            }
+            emit_agent_event(app, state, &request_id, json!({
+                "type": "status",
+                "title": "压缩后占用仍超阈值",
+                "content": "已中断并压缩两次，实测占用仍未降到阈值以下，本轮不再中断，继续正常执行。"
+            }));
         }
 
         // 同一轮内逐字相同的工具调用只保留第一项（对齐 dedupeToolCalls）。
         let tool_calls = crate::tools::dedupe_tool_calls(stream_result.tool_calls.clone());
         if tool_calls.is_empty() {
+            // 收尾答案写回账本：渲染层永远展示完整信息，账本必须与之一致。
+            if !stream_result.content.is_empty() {
+                let mut final_message = json!({ "role": "assistant", "content": stream_result.content });
+                if !stream_result.reasoning.is_empty() {
+                    final_message["reasoning_content"] = json!(stream_result.reasoning);
+                }
+                messages.push(final_message);
+            }
             // 最终回答前再消费一次引导队列：用户在收尾生成期间发的补充消息
             // 不能静默丢弃——注入后原地重发一轮，让模型带着补充继续。
             let guidance = drain_guidance(&state, &request_id);
@@ -1185,28 +1551,33 @@ async fn run_agent(
                 "运行时状态快照：上一轮与本轮完全相同的工具调用已被程序截断丢弃，未执行。\n重复调用：{}（参数逐字相同）。\n警告：禁止原样重复同一组工具调用；请改变检索词、范围或参数，或基于已有结果直接给出结论。",
                 repeated_names.join("、")
             );
-            let is_same_recovery = messages
-                .last()
-                .and_then(|message| message.get("role"))
-                .and_then(Value::as_str)
-                == Some("user")
-                && messages
-                    .last()
-                    .and_then(|message| message.get("content"))
-                    .and_then(Value::as_str)
-                    .map(|content| content.starts_with("运行时状态快照：上一轮与本轮完全相同的工具调用已被程序截断丢弃"))
-                    .unwrap_or(false);
-            if is_same_recovery {
-                if let Some(object) = messages.last_mut().and_then(|message| message.as_object_mut()) {
-                    object.insert("content".into(), json!(recovery));
-                }
-            } else {
-                messages.push(json!({ "role": "user", "content": recovery }));
-            }
+            push_or_replace_recovery(&mut messages, recovery);
             last_tool_call_signature = Some(signature);
             continue;
         }
         last_tool_call_signature = Some(signature);
+
+        // 语义化死循环检测：逐字签名守卫防不住「参数每轮微调」的循环
+        // （重写同一脚本、重探同一文件）——同工具+同目标连续 3 轮出现
+        // 即视为原地打转，与逐字守卫同样截断丢弃、注入恢复快照。
+        let probe_keys: Vec<String> = tool_calls.iter().map(tool_call_probe_key).flatten().collect();
+        probe_streaks.retain(|key, _| probe_keys.contains(key));
+        for key in &probe_keys {
+            *probe_streaks.entry(key.clone()).or_insert(0) += 1;
+        }
+        if let Some((key, count)) = probe_streaks.iter().find(|(_, count)| **count >= 3) {
+            let (tool_name, target) = key.split_once('\u{0}').unwrap_or((key.as_str(), ""));
+            emit_agent_event(app, state, &request_id, json!({
+                "type": "status",
+                "title": "工具调用原地打转 · 截断重发",
+                "content": format!("{tool_name} 已连续 {count} 轮重复探测同一目标（第 {round}/{MAX_AGENT_ROUNDS} 轮）：{target}。本轮调用已截断丢弃、未执行；将在当前会话中原地重发并警告模型。")
+            }));
+            let recovery = format!(
+                "运行时状态快照：工具调用原地打转检测命中——{tool_name} 对同一目标（{target}）已连续 {count} 轮重复调用，本轮调用已被程序截断丢弃，未执行。\n警告：该目标已被充分探索，重复探测最多只能再带来一次新信息；请改变策略（换目标、换方法、合并已有结果），或基于已有结果直接给出结论收尾。"
+            );
+            push_or_replace_recovery(&mut messages, recovery);
+            continue;
+        }
 
         let mut assistant_message = json!({
             "role": "assistant",
@@ -1225,8 +1596,10 @@ async fn run_agent(
         }
         messages.push(assistant_message);
 
-        // 旧思考瘦身（对齐 stripOldReasoning）：只保留最新一条思考全文，账本持续瘦身。
-        crate::llm::strip_old_reasoning(&mut messages);
+        // 旧思考瘦身已整体移除（原 per-round strip_old_reasoning + evict 内调用）：
+        // 渲染层的事件流永远展示完整思考块，模型上下文每轮打洞只会无谓丢失旧推理
+        // 记忆、助长重复探索，占位符「（前轮思考已省略）」还会被本地模型当成范本
+        // 模仿输出、逐轮自我强化。窗口压力交给工具结果归档 / 85% 整理 / 滑动窗口。
 
         // 用户可配置的最小读取行数：read_file 区间不足时以中点为锚自动扩展（对齐 agent.ts readMinimumLines）。
         let minimum_read_lines = request
@@ -1243,9 +1616,33 @@ async fn run_agent(
             let name = call.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             let args = call.get("arguments").cloned().unwrap_or(json!({}));
             let call_id = call.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            // ── 全链路追踪：工具调用 ──
+            crate::llm::trace(&format!(
+                "[round {round} tool] {name} args={}",
+                crate::llm::trace_cut(&serde_json::to_string(&args).unwrap_or_default(), 200),
+            ));
+            // 工具执行链上下文（tool_terminal 流式输出用）：登记当前 requestId +
+            // tool_call_id + 进度发射器（tool_progress 事件 → 操作块实时追加）。
+            crate::tools::set_current_progress_request_id(&request_id);
+            crate::agent::set_active_tool_call(&request_id, &call_id);
+            crate::tools::set_permission_mode(&request_id, &permission_mode);
+            {
+                let app_clone = app.clone();
+                let request_id_clone = request_id.clone();
+                let state_clone = state.clone();
+                crate::agent::set_tool_progress_emitter(&request_id, Arc::new(move |tool_call_id: &str, output: &str| {
+                    emit_agent_event(&app_clone, &state_clone, &request_id_clone, json!({
+                        "type": "tool_progress",
+                        "toolName": "terminal",
+                        "streamKind": "stdout",
+                        "toolCallId": tool_call_id,
+                        "content": output
+                    }));
+                }));
+            }
             // 展示标题/详情对齐 Electron 版 describeToolCall：操作块显示
             // 「read_file · path」而不是干巴巴的「调用工具 read_file」。
-            let (description_title, description_detail) = describe_tool_call(&name, &args, !history_archive.is_empty());
+            let (description_title, description_detail) = describe_tool_call(&name, &args, history_enabled);
             emit_agent_event(app, state, &request_id, json!({
                 "type": "tool",
                 "phase": "start",
@@ -1273,6 +1670,31 @@ async fn run_agent(
                 approved = request_approval(app, state, &request_id, &name, &args).await?;
             }
 
+            // terminal 工具让位检查器（对齐 Electron takeManualGenerationInterrupt）：
+            // 命令运行期间用户补充消息到达（引导队列非空或打断闩锁置位）时提前返回。
+            if name == "terminal" {
+                let state_ref = state.clone();
+                let request_id_clone = request_id.clone();
+                let checker: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+                    let has_guidance = state_ref
+                        .guidance_queues
+                        .lock()
+                        .ok()
+                        .and_then(|queues| queues.get(&request_id_clone).cloned())
+                        .map(|queue| queue.lock().map(|q| !q.is_empty()).unwrap_or(false))
+                        .unwrap_or(false);
+                    let has_interrupt = state_ref
+                        .repetition_interrupts
+                        .lock()
+                        .ok()
+                        .and_then(|flags| flags.get(&request_id_clone).cloned())
+                        .map(|flag| flag.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    has_guidance || has_interrupt
+                });
+                crate::tools::set_terminal_yield_checker(&request_id, checker);
+            }
+
             let output = if !approved {
                 Err("用户拒绝了本次操作".to_string())
             } else if name == "generate_image" {
@@ -1283,6 +1705,8 @@ async fn run_agent(
                     Some(manager) => manager.call_tool(&name, args.clone()).await,
                     None => Err(format!("MCP 管理器未初始化：{name}")),
                 }
+            } else if name == "update_tasks" {
+                run_update_tasks(app, state, &request_id, &args)
             } else if matches!(name.as_str(), "write_file" | "edit_file" | "create_file" | "replace_lines" | "insert_lines" | "multi_edit") {
                 // 用户手改锁：写入前检查，被锁文件拒绝并提示重读。
                 match args.get("path").and_then(Value::as_str) {
@@ -1314,6 +1738,18 @@ async fn run_agent(
                 Ok(text) => (true, text),
                 Err(error) => (false, format!("工具执行失败：{error}")),
             };
+            // terminal 让位后：清理检查器 + drain 后台命令输出（对齐 Electron
+            // backgroundCommandOutputs 消费：命令结果作为补充 user 消息送达）。
+            if name == "terminal" {
+                crate::tools::clear_terminal_yield_checker(&request_id);
+                let background_outputs = crate::tools::drain_background_command_outputs(&request_id);
+                for background_output in background_outputs {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!("<background_command_output>\n{background_output}\n</background_command_output>")
+                    }));
+                }
+            }
             // 写类工具的行级增量统计（对齐 summarizeDiffStats）：before 快照来自
             // 执行时存入 args 的 __before/__beforeExists。
             let diff_stats = if ok && crate::tools::is_write_tool(&name) {
@@ -1335,10 +1771,26 @@ async fn run_agent(
             if let (Some(stats), true) = (&diff_stats, ok) {
                 tool_event["diffStats"] = stats.clone();
             }
+            // read_file 成功：实际返回区间随结果事件上报（对齐 Electron lineRange），
+            // 渲染层操作卡标题显示真实行区间与总行数（含预算裁剪后的末行）。
+            if ok && name == "read_file" {
+                if let Some(range) = crate::tools::take_last_read_range() {
+                    tool_event["lineRange"] = json!({
+                        "start": range.start,
+                        "end": range.end,
+                        "totalLines": range.total_lines
+                    });
+                }
+            }
             emit_agent_event(app, state, &request_id, tool_event);
-            // grep 无 include_pattern 时并入会话历史归档检索（对齐 agent.ts ~1600）。
+            // grep 无 include_pattern 时并入会话历史归档检索（对齐 agent.ts ~2769-2776）。
+            // historyEnabled=false 时归档为空，不并入。
             let mut model_content = content.clone();
-            if ok && name == "grep" && args.get("include_pattern").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+            if history_enabled
+                && ok
+                && name == "grep"
+                && args.get("include_pattern").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty()
+            {
                 let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or_default();
                 let history_results = grep_conversation_history_archive(
                     &history_archive,
@@ -1356,6 +1808,26 @@ async fn run_agent(
                 "content": model_content
             }));
 
+            // search_web 成功后程序注入 runtime_web_status（对齐 agent.ts ~4749）：
+            // 教模型「候选清单不是正文，要 fetch」/「empty 是拆词重试或回本地」——
+            // 没有它模型只看到埋在结果尾部的 empty 提示，会无脑堆词重试直到轮次耗尽。
+            if ok && name == "search_web" {
+                let no_evidence = crate::web_tools::web_search_returned_no_evidence(&model_content);
+                let status = if no_evidence {
+                    // empty 结果：从被过滤候选里提取百科类 URL，教模型直接 fetch
+                    // 而不是换词重搜（Bing 拆词命中单字字典页，换词也救不回来）。
+                    let enc_urls = crate::web_tools::web_search_empty_encyclopedia_urls(&model_content);
+                    if !enc_urls.is_empty() {
+                        format!(r#"<runtime_web_status evidence="empty" encyclopedia_urls="{:?}">网络入口正常，但本次查询未获得可用证据，不属于网络故障。搜索引擎对中文双字词拆词命中单字字典页（如「怀空」→「怀」），换词重搜也救不回来。被过滤候选中已含百科类页面——直接对下列 URL 之一调用 fetch_webpage 取正文：{}</runtime_web_status>"#, enc_urls, enc_urls.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join("、"))
+                    } else {
+                        "<runtime_web_status evidence=\"empty\">网络入口正常，但本次查询未获得可用证据，不属于网络故障。可拆分实体与事实后换用不同关键词重试，或回到本地资料继续。</runtime_web_status>".to_string()
+                    }
+                } else {
+                    format!(r#"<runtime_web_status fetched_at="{}">search_web 已由程序真实执行成功。上一条 tool 消息是实时候选清单，不是页面正文；如需引用具体事实，请先对候选调用 fetch。禁止用训练截止日期质疑或覆盖工具结果。</runtime_web_status>"#, crate::web_tools::iso_timestamp(crate::state::now_ms()))
+                };
+                messages.push(json!({ "role": "user", "content": status }));
+            }
+
             if stop_flag.load(Ordering::SeqCst) {
                 return Ok(tracker.visible_usage());
             }
@@ -1364,8 +1836,105 @@ async fn run_agent(
             return Ok(tracker.visible_usage());
         }
     }
+    // 轮次耗尽（40 轮跑满仍有工具调用意图）：发明确的 status 卡片，
+    // 不再静默走 done 显示「任务已完成」——用户能看到是轮次用尽而非任务完成。
+    crate::agent::emit_agent_event(app, state, &request_id, json!({
+        "type": "status",
+        "title": "工具轮次已用尽",
+        "content": format!("连续 {MAX_AGENT_ROUNDS} 轮工具调用后仍未产出最终回答（上限 {MAX_AGENT_ROUNDS} 轮）。可发送新消息让它基于已有证据继续作答，或调整任务描述。")
+    }));
     unregister_file_change_listener(&workspace_root, &request_id);
+    // 工具执行链上下文清理：进度发射器 + 活跃 tool_call_id + 权限模式 + 让位检查器。
+    crate::agent::clear_tool_progress_emitter(&request_id);
+    crate::agent::clear_active_tool_call(&request_id);
+    crate::tools::clear_permission_mode(&request_id);
+    crate::tools::clear_terminal_yield_checker(&request_id);
     Ok(tracker.visible_usage())
+}
+
+/// 语义循环探针键：工具名 + 主目标参数（path/pattern/url/query/command 前缀）。
+/// update_tasks 除外：每轮同步任务清单是正常行为，不是探索探测。
+fn tool_call_probe_key(call: &Value) -> Option<String> {
+    let name = call.get("name").and_then(Value::as_str).unwrap_or_default();
+    if name == "update_tasks" {
+        return None;
+    }
+    let args = call.get("arguments").cloned().unwrap_or(json!({}));
+    // target 取全部参数的规范化序列化（键排序），而非只取第一个路径字段。
+    // 此前只取 path/pattern/... 首个字段，导致 read_file 分段读同一文件的
+    // 不同行段（start_line/end_line 不同）被误判为「同一目标原地打转」。
+    let target = serde_json::to_string(&args).unwrap_or_default();
+    Some(format!(
+        "{name}\u{0}{}",
+        target.chars().take(300).collect::<String>()
+    ))
+}
+
+/// 恢复快照注入：末条消息已是恢复快照时就地替换，避免逐轮堆叠（两种守卫共用）。
+fn push_or_replace_recovery(messages: &mut Vec<Value>, recovery: String) {
+    let is_same_recovery = messages
+        .last()
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str)
+        == Some("user")
+        && messages
+            .last()
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_str)
+            .map(|content| content.starts_with("运行时状态快照："))
+            .unwrap_or(false);
+    if is_same_recovery {
+        if let Some(object) = messages.last_mut().and_then(Value::as_object_mut) {
+            object.insert("content".into(), json!(recovery));
+        }
+    } else {
+        messages.push(json!({ "role": "user", "content": recovery }));
+    }
+}
+
+/// update_tasks：任务清单同步（对齐 agent.ts ~3487-3520）：校验 → tasks 事件 → 清单摘要。
+fn run_update_tasks(app: &AppHandle, state: &AppState, request_id: &str, args: &Value) -> Result<String, String> {
+    let tasks = args
+        .get("tasks")
+        .and_then(Value::as_array)
+        .ok_or("update_tasks 参数错误：tasks 必须是数组")?;
+    if tasks.is_empty() {
+        return Err("Agent 任务清单至少需要一项任务".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut normalized: Vec<Value> = Vec::new();
+    for (index, item) in tasks.iter().enumerate() {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let content = item.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let status = item.get("status").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if id.is_empty() || content.is_empty() {
+            return Err(format!("update_tasks 参数错误：第 {} 项任务缺少 id 或 content", index + 1));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("任务 id 重复：{id}"));
+        }
+        if !matches!(status.as_str(), "pending" | "in_progress" | "completed") {
+            return Err(format!("update_tasks 参数错误：第 {} 项任务 status 无效（应为 pending/in_progress/completed）", index + 1));
+        }
+        normalized.push(json!({ "id": id, "content": content, "status": status }));
+    }
+    emit_agent_event(app, state, request_id, json!({ "type": "tasks", "tasks": normalized }));
+    let completed = normalized
+        .iter()
+        .filter(|task| task.get("status").and_then(Value::as_str) == Some("completed"))
+        .count();
+    let lines: Vec<String> = normalized
+        .iter()
+        .map(|task| {
+            format!(
+                "- [{}] {}: {}",
+                task.get("status").and_then(Value::as_str).unwrap_or_default(),
+                task.get("id").and_then(Value::as_str).unwrap_or_default(),
+                task.get("content").and_then(Value::as_str).unwrap_or_default()
+            )
+        })
+        .collect();
+    Ok(format!("任务清单已更新：{completed}/{} 项完成\n{}", normalized.len(), lines.join("\n")))
 }
 
 /// 取出并清空某请求的引导队列。

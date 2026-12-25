@@ -29,7 +29,6 @@ import {
   GitCompareArrows,
   History,
   Image as ImageIcon,
-  Link2,
   ListChecks,
   LoaderCircle,
   MessageSquareText,
@@ -49,12 +48,11 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
+import { Streamdown } from 'streamdown'
+import { cjk } from '@streamdown/cjk'
 import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso'
 import rehypeHighlight from 'rehype-highlight'
-import rehypeKatex from 'rehype-katex'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
+import { createMathPlugin } from '@streamdown/math'
 import 'highlight.js/styles/github-dark.css'
 import 'katex/dist/katex.min.css'
 import { openFileInEditor } from '../open-file'
@@ -76,7 +74,6 @@ import type {
   ChatAttachment,
   ChatMessage,
   ComfyWorkflowInspection,
-  ConversationMode,
   FileNode,
   ModelConfig,
   ModelOption,
@@ -93,7 +90,7 @@ import {
 } from '../../../shared/thinking'
 import { onlineModelKey, shouldShowSavedModelFallback } from '../../../shared/model-options'
 import { MacSelect } from './MacSelect'
-import { markdownKatexOptions, normalizeMarkdownMath } from '../markdown'
+import { normalizeMarkdownMath, normalizeModelMarkdown } from '../markdown'
 import { useAppStore } from '../store'
 import {
   enabledSkills as filterEnabledSkills,
@@ -104,7 +101,7 @@ import { countWords } from '../utils/text-count'
 const uid = (): string => crypto.randomUUID()
 const HISTORY_ARCHIVE_MESSAGE_LIMIT = 200
 const HISTORY_ARCHIVE_CONTENT_LIMIT = 12000
-// 连续上下文模式下随新消息一并重放的最近对话条数上限。
+/** 随上下文连续携带的最近消息数：窗口恒为最近 N 条，向后滑动时旧消息绝对序号不变。 */
 const RECENT_CONTEXT_MESSAGE_LIMIT = 40
 const USER_MESSAGE_COLLAPSE_CHARACTERS = 720
 const USER_MESSAGE_COLLAPSE_HEIGHT = 280
@@ -139,7 +136,9 @@ function flattenFiles(root: string, nodes: FileNode[], prefix = ''): MentionEntr
 }
 
 function formatDuration(milliseconds: number): string {
-  if (milliseconds < 1000) return `${milliseconds} 毫秒`
+  // performance.now() 差值是浮点数（0.000000000136 这种），取整后再显示，
+  // 否则初始渲染会冒出一长串小数。
+  if (milliseconds < 1000) return `${Math.max(0, Math.round(milliseconds))} 毫秒`
   const totalSeconds = Math.floor(milliseconds / 1000)
   if (totalSeconds < 60) {
     return `${(milliseconds / 1000).toFixed(milliseconds < 10000 ? 1 : 0)} 秒`
@@ -248,13 +247,12 @@ function buildArchivedHistoryMessage(message: ChatContextMessage): ChatContextMe
 }
 
 function splitContextHistory(
-  messages: ChatContextMessage[],
-  continuous = false
+  messages: ChatContextMessage[]
 ): { recent: ChatContextMessage[]; archive: ChatContextMessage[] } {
   const archive = messages
     .slice(-HISTORY_ARCHIVE_MESSAGE_LIMIT)
     .map(buildArchivedHistoryMessage)
-  const recentSource = continuous ? messages.slice(-RECENT_CONTEXT_MESSAGE_LIMIT) : []
+  const recentSource = messages.slice(-RECENT_CONTEXT_MESSAGE_LIMIT)
   const recent = recentSource.map((message, index) => ({
     ...buildArchivedHistoryMessage(message),
     // 绝对序号：窗口向后滑动时旧消息 index 不变，提示词前缀可逐位命中 KV 缓存。
@@ -434,17 +432,39 @@ function MarkdownPre({ children }: { children?: React.ReactNode }): React.JSX.El
   )
 }
 
+// Streamdown 数学插件（KaTeX）：开 $...$ 单美元内联（与旧 remark-math 行为一致），
+// 货币歧义交给 normalizeMarkdownMath 预处理兜底。
+const streamdownMath = createMathPlugin({ singleDollarTextMath: true })
+
 const MarkdownContent = memo(function MarkdownContent({
-  content
+  content,
+  streaming = false
 }: {
   content: string
+  streaming?: boolean
 }): React.JSX.Element {
+  // 统一渲染引擎（正文与思考共用这一个）：Vercel Streamdown——专为 AI 流式
+  // 输出打造的 react-markdown 替代品：
+  //   · 官方 CJK 插件：修复 CommonMark 已知缺陷——中文标点后紧跟的 **加粗**
+  //     强调解析失效、星号原样显示（"。**下一句" 这类场景）。
+  //   · mode="streaming"：未闭合的 **、```、表格由 remend 安全补全/挂起，
+  //     流式期间不再闪现裸符号。
+  //   · GFM 内置（表格/任务列表/删除线）；数学保留 KaTeX（含自定义宏）；
+  //     高亮沿用 lowlight（离线，不依赖 CDN）。
+  //   · 预处理 normalizeModelMarkdown：字面 \n 转义与伪标签统一转可见形式。
   return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath]}
-      rehypePlugins={[[rehypeKatex, markdownKatexOptions], rehypeHighlight]}
+    <Streamdown
+      mode={streaming ? 'streaming' : 'static'}
+      // 插件必须走 plugins 槽位：实测把 remark-math 直接塞 remarkPlugins prop 会
+      // 顶掉 Streamdown 内置 remark 管线（remark-gfm 失效 → 表格塌成裸竖线）。
+      plugins={{ cjk, math: streamdownMath }}
+      rehypePlugins={[rehypeHighlight]}
+      controls={false}
       components={{
-        pre: MarkdownPre,
+        // Streamdown 的 components 索引签名比 React 内置元素宽松，
+        // 这里把自定义 pre 适配过去。
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        pre: MarkdownPre as unknown as React.ComponentType<any>,
         a: ({ children, href, ...props }) => (
           <a
             {...props}
@@ -462,8 +482,8 @@ const MarkdownContent = memo(function MarkdownContent({
         )
       }}
     >
-      {normalizeMarkdownMath(content)}
-    </ReactMarkdown>
+      {normalizeModelMarkdown(normalizeMarkdownMath(content))}
+    </Streamdown>
   )
 })
 
@@ -508,14 +528,15 @@ function useThrottledText(content: string, streaming: boolean): string {
 }
 
 function ThrottledMarkdownContent({
-  content
+  content,
+  streaming
 }: {
   content: string
   streaming: boolean
 }): React.JSX.Element {
   // App 层已对增量片段做 260ms 批处理；组件内不再叠加第二层节流，
   // 避免双重节流只增加渲染延迟。
-  return <MarkdownContent content={content} />
+  return <MarkdownContent content={content} streaming={streaming} />
 }
 
 function OperationStatusIcon({
@@ -623,50 +644,15 @@ function AssistantResponseBlock({
 }
 
 function formatThinkingMarkdown(value: string): string {
+  // 思考与正文共用同一套 Markdown 解析（MarkdownContent），这里只做纯清洗：
+  // CRLF 归一 + 剥离思考通道可能夹带的 think/analysis 等成对标签。
+  // 曾经在这里做「按字符数切段渲染」，切点落在列表/表格/代码块中间时后半段
+  // markdown 符号（1. - | ```）解析失效、原样显示符号——已废除。
   return value
     .replace(/\r\n?/g, '\n')
     .replace(/<\/?(?:think|thinking|thought|analysis|reasoning)\b[^>]*>/gi, '')
     .trim()
-    .replace(/([^\n])\s+(\*\*[^*\n]{1,80}\*\*:)/g, '$1\n\n$2')
-    .replace(/([^\n])\s+(\d+\.\s+\*\*[^*\n]+?\*\*)/g, '$1\n\n$2')
-    .replace(/([^\n])\s+(-\s+\*\*[^*\n]+?\*\*)/g, '$1\n$2')
 }
-
-function splitThinkingContent(content: string): string[] {
-  const minimumSegmentLength = 2_800
-  const targetSegmentLength = 3_600
-  const maximumSegmentLength = 4_600
-  if (content.length <= maximumSegmentLength) return [content]
-
-  const segments: string[] = []
-  let start = 0
-  while (content.length - start > maximumSegmentLength) {
-    const target = start + targetSegmentLength
-    let end = content.lastIndexOf('\n\n', target)
-    if (end < start + minimumSegmentLength) {
-      const forward = content.indexOf('\n\n', target)
-      end = forward >= 0 && forward <= start + maximumSegmentLength ? forward : target
-    }
-    if (end <= start) end = target
-    else end += 2
-    segments.push(content.slice(start, end))
-    start = end
-  }
-  if (start < content.length) segments.push(content.slice(start))
-  return segments
-}
-
-const ThinkingMarkdownSegment = memo(function ThinkingMarkdownSegment({
-  content
-}: {
-  content: string
-}): React.JSX.Element {
-  return (
-    <div className="thinking-markdown-segment">
-      <MarkdownContent content={formatThinkingMarkdown(content)} />
-    </div>
-  )
-})
 
 function CollapsibleStep({
   className,
@@ -703,28 +689,22 @@ function CollapsibleStep({
   )
 }
 
-function StreamingThinkingContent({
-  content
+const StreamingThinkingContent = memo(function StreamingThinkingContent({
+  content,
+  streaming
 }: {
   content: string
   streaming: boolean
 }): React.JSX.Element {
-  // 不再叠加组件层节流：文本更新频率由 App 层批处理控制。
-  const segments = useMemo(() => splitThinkingContent(content), [content])
-
-  // 思考过程不做虚拟滚动：固定高度容器 + 双轴滚动条会在流式输出时频繁出现
-  // 水平滚动条。改为普通自适应渲染，由外层消息列表统一负责纵向滚动。
+  // 思考与正文共享同一个解析器：整段交给 MarkdownContent（GFM 表格/删除线、
+  // 数学 KaTeX、代码高亮、列表全支持）。memo 按 content 相等跳过重解析；
+  // 流式期间 App 层已 260ms 批处理，无需切段或组件层节流。
   return (
     <div className="thinking-markdown">
-      {segments.map((segment, index) => (
-        <ThinkingMarkdownSegment
-          content={segment}
-          key={`${index}-${index < segments.length - 1 ? segment.length : 'tail'}`}
-        />
-      ))}
+      <MarkdownContent content={formatThinkingMarkdown(content)} streaming={streaming} />
     </div>
   )
-}
+})
 
 const OPERATION_VERB_LABELS: Record<string, string> = {
   read_file: '读取',
@@ -1211,16 +1191,41 @@ function AssistantMessageMetaActions({
   onReview: (checkpointId: string) => void
   onRetry: () => void
 }): React.JSX.Element {
-  const exactUsage = message.usage && !message.usage.estimated ? message.usage : null
-  const usageUnavailable =
-    message.status !== 'streaming' && !exactUsage
-  const usageText = exactUsage
-    ? `输入 ${exactUsage.promptTokens.toLocaleString()} · 缓存命中 ${(exactUsage.cachedPromptTokens ?? 0).toLocaleString()} · 输出 ${exactUsage.completionTokens.toLocaleString()} · 合计 ${exactUsage.totalTokens.toLocaleString()} Token${exactUsage.tokensPerSecond ? ` · 解码 ${exactUsage.tokensPerSecond.toFixed(2)} Tok/s` : ''}${exactUsage.prefillTokensPerSecond ? ` · 预填充 ${exactUsage.prefillTokensPerSecond.toFixed(0)} Tok/s` : ''}`
+  // 计数条数据源：流式期间用估算值（每秒随生成跳动，含 prefill 阶段——服务端
+  // usage/timings 只在流尾才到），流结束后用实测值。estimated 的 usage 不入累计
+  // 账本，只驱动这里的展示，故不会污染多轮合计。
+  const usage = message.usage ?? null
+  const isStreaming = message.status === 'streaming'
+  const showUsage = Boolean(usage) && (isStreaming || !usage!.estimated)
+  // 预填充/解码速率/UI 进度：没有值就停留在上一次显示的值（ref 记忆），
+  // 不闪 0——服务端 prefill_tok_s_mean 在 prefill 一开始才有，tok_s decoding
+  // 才有，中间空窗用上一帧的值顶着（对齐 Basalt web slot 卡持续刷新）。
+  const lastPrefillRef = useRef(0)
+  const lastDecodeRef = useRef(0)
+  const lastProgressRef = useRef(0)
+  if (usage) {
+    const prefill = usage.prefillTokensPerSecond ?? 0
+    const decode = usage.tokensPerSecond ?? 0
+    const progress = usage.prefillProgress ?? 0
+    if (prefill > 0) lastPrefillRef.current = prefill
+    if (decode > 0) lastDecodeRef.current = decode
+    if (progress > 0) lastProgressRef.current = progress
+  }
+  const usageText = showUsage && usage
+    ? (() => {
+        const prefill = lastPrefillRef.current
+        const decode = lastDecodeRef.current
+        const progress = lastProgressRef.current
+        // UI 常驻（对齐 Basalt web slot 卡）：预填充/解码两个字段永远显示，
+        // 没有值就停留在上一次显示的值（不闪 0）。
+        const speed = `预填充 ${progress > 0 && progress < 100 ? `${progress}% · ` : ''}${prefill.toFixed(0)} tok/s · 解码 ${decode.toFixed(0)} tok/s`
+        return `输入 ${usage.promptTokens.toLocaleString()} · 缓存命中 ${(usage.cachedPromptTokens ?? 0).toLocaleString()} · 输出 ${usage.completionTokens.toLocaleString()} · 合计 ${usage.totalTokens.toLocaleString()} · ${speed}${usage.estimated ? ' · 估算' : ''}`
+      })()
     : ''
 
   return (
     <>
-      {exactUsage && (
+      {showUsage && usage && (
         <span
           className="token-usage"
           title={usageText}
@@ -1228,7 +1233,7 @@ function AssistantMessageMetaActions({
           {usageText}
         </span>
       )}
-      {usageUnavailable && (
+      {!showUsage && message.status !== 'streaming' && !usage && (
         <span
           className="token-usage unavailable"
           title="当前模型服务未在本轮响应中返回真实 Token 用量"
@@ -1953,7 +1958,6 @@ export function ChatPanel(): React.JSX.Element {
   )
   const updateComfyWorkflow = useAppStore((state) => state.updateComfyWorkflow)
   const createConversation = useAppStore((state) => state.createConversation)
-  const setConversationMode = useAppStore((state) => state.setConversationMode)
   const setConversationSkillIds = useAppStore((state) => state.setConversationSkillIds)
   const setConversationThinkingMode = useAppStore(
     (state) => state.setConversationThinkingMode
@@ -1972,7 +1976,6 @@ export function ChatPanel(): React.JSX.Element {
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [attachCurrent, setAttachCurrent] = useState(false)
   const [historyEnabled, setHistoryEnabled] = useState(false)
-  const [continuousContext, setContinuousContext] = useState(true)
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([])
   const [modelOnline, setModelOnline] = useState<Record<string, boolean>>({})
@@ -1991,11 +1994,6 @@ export function ChatPanel(): React.JSX.Element {
   const [sessionQuery, setSessionQuery] = useState('')
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null)
   const [comfyInspection, setComfyInspection] = useState<ComfyWorkflowInspection | null>(null)
-  const [inspectingComfy, setInspectingComfy] = useState(false)
-  const [freeingComfy, setFreeingComfy] = useState(false)
-  const [imageSettingsOpen, setImageSettingsOpen] = useState(false)
-  const [discoveringWorkflows, setDiscoveringWorkflows] = useState(false)
-  const [imageQueueOpen, setImageQueueOpen] = useState(false)
   const [imageContextMenu, setImageContextMenu] = useState<{
     x: number
     y: number
@@ -2020,7 +2018,6 @@ export function ChatPanel(): React.JSX.Element {
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   const composerWrapRef = useRef<HTMLDivElement>(null)
   const sessionPanelRef = useRef<HTMLDivElement>(null)
-  const comfyScanStartedRef = useRef(false)
   const skillButtonRef = useRef<HTMLButtonElement>(null)
   const skillMenuRef = useRef<HTMLDivElement>(null)
 
@@ -2033,7 +2030,6 @@ export function ChatPanel(): React.JSX.Element {
   // Virtuoso 以 conversation.id 为 key 重建，首次挂载时记录当前消息数：
   // initialTopMostItemIndex 只在挂载时生效，必须用稳定的初始值（流式期间变化的 length 无效）。
   const [initialMessageCount] = useState(renderedMessages.length)
-  const mode = conversation?.mode ?? 'agent'
   const enabledSkills = useMemo(() => filterEnabledSkills(skills), [skills])
   const enabledSelectedSkillIds = useMemo(
     () => selectedEnabledSkills(skills, conversation?.skillIds).map((skill) => skill.id),
@@ -2130,23 +2126,6 @@ export function ChatPanel(): React.JSX.Element {
     pendingApprovalList.find(
       (approval) => pending[approval.requestId]?.conversationId === conversation?.id
     ) ?? null
-  const setMode = (nextMode: ConversationMode): void => {
-    if (!conversation || nextMode === mode) return
-    if (approvalForConversation && nextMode !== 'agent') {
-      setActionNotice('请先确认或拒绝当前 Agent 操作')
-      return
-    }
-    setShowSessions(false)
-    setSessionQuery('')
-    setImageSettingsOpen(false)
-    setImageQueueOpen(false)
-    setImageContextMenu(null)
-    setPreviewImage(null)
-    setActionNotice('')
-    setAttachCurrent(false)
-    setAttachments([])
-    setConversationMode(conversation.id, nextMode)
-  }
   const filteredConversations = useMemo(() => {
     if (!showSessions) return []
     const query = deferredSessionQuery.trim().toLocaleLowerCase()
@@ -2166,44 +2145,12 @@ export function ChatPanel(): React.JSX.Element {
       ),
     [pending, activeConversationId]
   )
-  const imageQueueItems = useMemo(
-    () => {
-      if (mode !== 'image') return []
-      const imagePendings = Object.entries(pending).filter(
-        ([, value]) => value.kind === 'image'
-      )
-      if (!imagePendings.length) return []
-      return imagePendings
-        .map(([requestId, value]) => {
-          const owner = renderedConversations.find((item) => item.id === value.conversationId)
-          const assistantIndex =
-            owner?.messages.findIndex((message) => message.id === value.assistantId) ?? -1
-          const assistant = assistantIndex >= 0 ? owner?.messages[assistantIndex] : undefined
-          const user = assistantIndex > 0 ? owner?.messages[assistantIndex - 1] : undefined
-          const status = assistant?.meta || '等待图片任务开始'
-          return {
-            requestId,
-            title: user?.content || '图片生成任务',
-            status,
-            queued: /队列|前方|等待/.test(status)
-          }
-        })
-    },
-    [mode, pending, renderedConversations]
-  )
-  const imageBatches = useAppStore((state) => state.imageBatches)
-  const imageBatchImageTotal = imageQueueItems.reduce(
-    (sum, item) => sum + (imageBatches[item.requestId]?.total ?? 1),
-    0
-  )
   const activePending = conversationPendings[0]
   const contextCompacting = Boolean(
     activePending &&
       messages.find((message) => message.id === activePending[1].assistantId)?.contextState
         ?.compacting
   )
-  const imagePendingCount = imageQueueItems.length
-  const hasBlockingPending = conversationPendings.some(([, value]) => value.kind !== 'image')
   const running = Boolean(activePending)
   // 聊天面板不订阅 openFiles 整个大数组：Agent 局部写入只刷新编辑器，
   // 仅当审批冲突布尔值真的变化时才允许聊天 UI 重渲染。
@@ -2218,50 +2165,6 @@ export function ChatPanel(): React.JSX.Element {
   const selectedComfyWorkflow =
     comfyWorkflows.find((workflow) => workflow.id === selectedComfyWorkflowId) ??
     comfyWorkflows[0]
-  const selectedImageModel =
-    selectedComfyWorkflow?.selectedModel || selectedComfyWorkflow?.defaultModel || ''
-  const selectedImageSteps =
-    selectedComfyWorkflow?.selectedSteps || selectedComfyWorkflow?.defaultSteps || 20
-  const selectedImageWidth =
-    selectedComfyWorkflow?.selectedWidth || selectedComfyWorkflow?.defaultWidth || 1024
-  const selectedImageHeight =
-    selectedComfyWorkflow?.selectedHeight || selectedComfyWorkflow?.defaultHeight || 1024
-  const selectedImageAspectRatio =
-    selectedComfyWorkflow?.selectedAspectRatio ||
-    selectedComfyWorkflow?.defaultAspectRatio ||
-    '1:1 (Square)'
-  const selectedImageMegapixels =
-    selectedComfyWorkflow?.selectedMegapixels ||
-    selectedComfyWorkflow?.defaultMegapixels ||
-    1
-  const selectedImageMultiple =
-    selectedComfyWorkflow?.selectedMultiple ||
-    selectedComfyWorkflow?.defaultMultiple ||
-    8
-  const selectedAspectResolution = aspectResolution(
-    selectedImageAspectRatio,
-    selectedImageMegapixels,
-    selectedImageMultiple
-  )
-  const selectedImageSizeLabel =
-    selectedComfyWorkflow?.sizeMode === 'aspect_ratio'
-      ? `${selectedImageAspectRatio.split(' ')[0]} · ${selectedImageMegapixels} MP${
-          selectedAspectResolution
-            ? ` · 约 ${selectedAspectResolution.width}×${selectedAspectResolution.height}`
-            : ''
-        }`
-      : selectedComfyWorkflow?.sizeMode === 'dimensions'
-        ? `${selectedImageWidth}×${selectedImageHeight}`
-        : '工作流原始尺寸'
-  const imageModelOptions = [
-    ...new Set(
-      [
-        selectedImageModel,
-        ...(comfyInspection?.models ?? []),
-        selectedComfyWorkflow?.defaultModel
-      ].filter((value): value is string => Boolean(value))
-    )
-  ]
   const mentionEntries = useMemo(
     () =>
       workspaceRoots.flatMap((root) =>
@@ -2483,7 +2386,7 @@ export function ChatPanel(): React.JSX.Element {
   useEffect(() => {
     setShowSkills(false)
     setSkillMenuPosition(null)
-  }, [activeConversationId, mode])
+  }, [activeConversationId])
 
   useEffect(() => {
     if (!previewImage) return
@@ -2499,61 +2402,6 @@ export function ChatPanel(): React.JSX.Element {
       setSelectedComfyWorkflowId(comfyWorkflows[0].id)
     }
   }, [selectedComfyWorkflowId, comfyWorkflows])
-
-  const discoverComfyWorkflows = async (): Promise<void> => {
-    setDiscoveringWorkflows(true)
-    try {
-      const discovered = await window.localAgent.comfy.discoverWorkflows()
-      const savedByPath = new Map(
-        comfyWorkflows.map((workflow) => [workflow.sourcePath, workflow])
-      )
-      const next = discovered.map((workflow) => {
-        const saved = savedByPath.get(workflow.sourcePath)
-        return {
-          ...workflow,
-          selectedModel: saved?.selectedModel,
-          selectedSteps: saved?.selectedSteps,
-          selectedWidth: saved?.selectedWidth,
-          selectedHeight: saved?.selectedHeight,
-          selectedAspectRatio: saved?.selectedAspectRatio,
-          selectedMegapixels: saved?.selectedMegapixels,
-          selectedMultiple: saved?.selectedMultiple
-        }
-      })
-      setComfyWorkflows(next)
-      const selectedStillExists = next.some(
-        (workflow) => workflow.id === selectedComfyWorkflowId
-      )
-      setSelectedComfyWorkflowId(
-        selectedStillExists ? selectedComfyWorkflowId : next[0]?.id || ''
-      )
-      setActionNotice(
-        next.length
-          ? `已刷新 ${next.length} 个可执行图片工作流`
-          : '本地目录中未发现可执行的图片工作流'
-      )
-    } catch (error) {
-      setActionNotice(error instanceof Error ? error.message : String(error))
-    } finally {
-      setDiscoveringWorkflows(false)
-    }
-  }
-
-  useEffect(() => {
-    if (mode === 'image' && !comfyScanStartedRef.current) {
-      comfyScanStartedRef.current = true
-      void discoverComfyWorkflows()
-    }
-  }, [mode])
-
-  useEffect(() => {
-    if (!imageSettingsOpen) return
-    const close = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setImageSettingsOpen(false)
-    }
-    window.addEventListener('keydown', close)
-    return () => window.removeEventListener('keydown', close)
-  }, [imageSettingsOpen])
 
   useEffect(() => {
     if (!imageContextMenu) return
@@ -2575,7 +2423,6 @@ export function ChatPanel(): React.JSX.Element {
     }
     let active = true
     const inspect = async (): Promise<void> => {
-      setInspectingComfy(true)
       try {
         const result = await window.localAgent.comfy.inspect(
           comfyBaseUrl,
@@ -2593,8 +2440,6 @@ export function ChatPanel(): React.JSX.Element {
           message,
           models: [selectedComfyWorkflow.defaultModel]
         })
-      } finally {
-        if (active) setInspectingComfy(false)
       }
     }
     void inspect()
@@ -2655,8 +2500,8 @@ export function ChatPanel(): React.JSX.Element {
 
   const addFiles = async (files: Iterable<globalThis.File>): Promise<void> => {
     let candidates = [...files]
-    // 当前聊天模型不支持视觉时，拖进来的图片直接无效；但图片模式下附件是给 ComfyUI 用的，不能拦。
-    if (mode !== 'image' && model.supportsVision === false) {
+    // 当前聊天模型不支持视觉时，拖进来的图片直接无效。
+    if (model.supportsVision === false) {
       const rejected = candidates.filter((file) => file.type.startsWith('image/'))
       if (rejected.length) {
         candidates = candidates.filter((file) => !file.type.startsWith('image/'))
@@ -2709,18 +2554,6 @@ export function ChatPanel(): React.JSX.Element {
     )
   }
 
-  const unloadComfyModels = async (): Promise<void> => {
-    setFreeingComfy(true)
-    try {
-      await window.localAgent.comfy.free(comfyBaseUrl)
-      setActionNotice('图片模型已卸载，显存释放请求已完成')
-    } catch (error) {
-      setActionNotice(error instanceof Error ? error.message : String(error))
-    } finally {
-      setFreeingComfy(false)
-    }
-  }
-
   const openImageContextMenu = (
     event: React.MouseEvent,
     image: MessageAttachment
@@ -2750,17 +2583,13 @@ export function ChatPanel(): React.JSX.Element {
     }
   }
 
-  const stopImageRequest = async (requestId: string): Promise<void> => {
-    await window.localAgent.image.stop(requestId, comfyBaseUrl)
-  }
-
   const localFileContextBlock = (
     tag: 'file' | 'current_file',
     filePath: string,
     content: string
   ): string => {
     const totalLines = content.split(/\r?\n/).length
-    if (mode === 'agent' && totalLines > 200) {
+    if (totalLines > 200) {
       return `\n\n<file_reference path="${filePath}" total_lines="${totalLines}">长文件未直接载入全文。请先调用 grep 定位关键词，再由 AI 使用 read_file 自主选择必要区间或读取全文。</file_reference>`
     }
     return `\n\n<${tag} path="${filePath}">\n${content}\n</${tag}>`
@@ -2786,7 +2615,7 @@ export function ChatPanel(): React.JSX.Element {
   const sendMessage = async (): Promise<void> => {
     const visibleText = inputValueRef.current.trim()
     const currentEditorSelection = useAppStore.getState().editorSelection
-    if ((!visibleText && (mode === 'image' || !attachments.length)) || !conversation) return
+    if ((!visibleText && !attachments.length) || !conversation) return
     const scrollerBeforeSend = chatScrollerRef.current
     if (
       !scrollerBeforeSend ||
@@ -2796,7 +2625,7 @@ export function ChatPanel(): React.JSX.Element {
       // 回车前位于底部时，发送造成的新消息、占位思考与后续流式内容都继承吸底。
       setSticky(true)
     }
-    if (running && mode !== 'image') {
+    if (running) {
       if (!activePending || activePending[1].kind !== 'agent') return
       let guidanceContent = applyMessagePrefix(
         messagePrefix,
@@ -2828,87 +2657,6 @@ export function ChatPanel(): React.JSX.Element {
       setAttachments([])
       return
     }
-    if (mode === 'image' && hasBlockingPending) {
-      setActionNotice('当前聊天或 Agent 任务仍在运行，请结束后再加入图片队列')
-      return
-    }
-    if (mode === 'image') {
-      if (!selectedComfyWorkflow) {
-        setActionNotice('请先在图片设置中选择本地工作流')
-        return
-      }
-      if (!selectedImageModel) {
-        setActionNotice('当前工作流没有可用模型')
-        return
-      }
-      const imageHistory = conversation.messages
-        .slice()
-        .filter(
-          (message) =>
-            !message.excludeFromContext &&
-            (message.role === 'user' || message.role === 'assistant')
-        )
-        .map((message) => buildContextMessage(message))
-      const imageContext = splitContextHistory(imageHistory, continuousContext)
-      const startedAt = Date.now()
-      const requestId = uid()
-      const userMessage: ChatMessage = {
-        id: uid(),
-        role: 'user',
-        content: visibleText,
-        createdAt: startedAt,
-        status: 'done',
-        meta: `${selectedComfyWorkflow.name} · ${selectedImageModel} · ${selectedImageSizeLabel} · ${selectedImageSteps} Steps`
-      }
-      const assistantMessage: ChatMessage = {
-        id: uid(),
-        role: 'assistant',
-        content: '',
-        createdAt: startedAt,
-        startedAt,
-        status: 'streaming',
-        meta: imagePendingCount > 0 ? '等待图片任务开始' : '正在准备图片生成'
-      }
-      addMessage(conversation.id, userMessage)
-      addMessage(conversation.id, assistantMessage)
-      registerPending(requestId, {
-        conversationId: conversation.id,
-        assistantId: assistantMessage.id,
-        kind: 'image',
-        model: requestModel.model,
-        provider: requestModel.provider
-      })
-      setComposerInput('')
-      setAttachments([])
-      try {
-        await window.localAgent.image.start({
-          requestId,
-          model: requestModel,
-          baseUrl: comfyBaseUrl,
-          workflow: selectedComfyWorkflow,
-          prompt: visibleText,
-          contextMessages: imageContext.recent,
-          historyArchive: imageContext.archive,
-          workspaceRoot,
-          steps: selectedImageSteps,
-          width: selectedImageWidth,
-          height: selectedImageHeight,
-          aspectRatio: selectedImageAspectRatio,
-          megapixels: selectedImageMegapixels,
-          multiple: selectedImageMultiple,
-          checkpoint: selectedImageModel
-        })
-      } catch (error) {
-        updateMessage(conversation.id, assistantMessage.id, (message) => ({
-          ...message,
-          status: 'error',
-          meta: error instanceof Error ? error.message : String(error),
-          completedAt: Date.now()
-        }))
-        clearPending(requestId)
-      }
-      return
-    }
     if (!model.model || !model.baseUrl) {
       addMessage(conversation.id, {
         id: uid(),
@@ -2922,7 +2670,7 @@ export function ChatPanel(): React.JSX.Element {
     // Root 权限模式可访问本机任意路径，CWD 只是相对路径的默认值而非硬依赖：
     // 即使资源管理器为空（未添加项目、未设置 CWD）也允许直接发送。
     // 其余绑定工作区的权限模式仍要求先有项目，否则文件类工具没有可解析的根。
-    if (mode === 'agent' && !workspaceRoot && agentPermissionMode !== 'root-access') {
+    if (!workspaceRoot && agentPermissionMode !== 'root-access') {
       addMessage(conversation.id, {
         id: uid(),
         role: 'assistant',
@@ -2989,10 +2737,7 @@ export function ChatPanel(): React.JSX.Element {
       createdAt: startedAt,
       startedAt,
       status: 'streaming',
-      meta:
-        mode === 'agent'
-          ? '等待模型判断下一步'
-          : '等待模型结合上下文自主判断'
+      meta: '等待模型判断下一步'
     }
     const requestId = uid()
     const requestConversation =
@@ -3005,7 +2750,7 @@ export function ChatPanel(): React.JSX.Element {
     registerPending(requestId, {
       conversationId: conversation.id,
       assistantId: assistantMessage.id,
-      kind: mode,
+      kind: 'agent',
       model: resolvedRequestModel.model,
       provider: resolvedRequestModel.provider
     })
@@ -3023,7 +2768,7 @@ export function ChatPanel(): React.JSX.Element {
           (message.role === 'user' || message.role === 'assistant')
       )
       .map((message) => buildContextMessage(message, latestTaskMessageId))
-    const contextHistory = splitContextHistory(history, continuousContext)
+    const contextHistory = splitContextHistory(history)
 
     // generate_image 始终暴露给模型：图片配置属于软件层，
     // 未选中工作流时工具照常注册，调用时由主进程返回配置提示。
@@ -3032,54 +2777,31 @@ export function ChatPanel(): React.JSX.Element {
       workflow: selectedComfyWorkflow,
       aspectRatioOptions: comfyInspection?.aspectRatios
     }
-    if (mode === 'agent') {
-      try {
-        await window.localAgent.agent.start({
-          requestId,
-          model: resolvedRequestModel,
-          objective: modelText,
-          workspaceRoot,
-          instructions: globalInstructions,
-          skills: selectedSkills,
-          attachments: requestAttachments,
-          permissionMode: agentPermissionMode,
-          historyEnabled,
-          continuousContext,
-          readMinimumLines,
-          grepContextLines,
-          contextMessages: contextHistory.recent,
-          historyArchive: contextHistory.archive,
-          imageTool: imageToolConfig,
-          session: {
-            conversationId: conversation.id,
-            assistantMessageId: assistantMessage.id,
-            modelLabel: resolvedRequestModel.model,
-            provider: resolvedRequestModel.provider
-          }
-        })
-      } catch (error) {
-        failPendingRequest(requestId, conversation.id, assistantMessage.id, error)
-      }
-    } else {
-      try {
-        await window.localAgent.chat.start({
-          requestId,
-          model: resolvedRequestModel,
-          instructions: globalInstructions,
-          skills: selectedSkills,
-          attachments: requestAttachments,
-          webSearch: mode === 'chat',
-          historyEnabled,
+    try {
+      await window.localAgent.agent.start({
+        requestId,
+        model: resolvedRequestModel,
+        objective: modelText,
+        workspaceRoot,
+        instructions: globalInstructions,
+        skills: selectedSkills,
+        attachments: requestAttachments,
+        permissionMode: agentPermissionMode,
+        historyEnabled,
+        readMinimumLines,
+        grepContextLines,
+        contextMessages: contextHistory.recent,
+        historyArchive: contextHistory.archive,
+        imageTool: imageToolConfig,
+        session: {
           conversationId: conversation.id,
-          continuousContext,
-          messages: [...contextHistory.recent, { role: 'user', content: modelText }],
-          historyArchive: contextHistory.archive,
-          workspaceRoot,
-          imageTool: imageToolConfig
-        })
-      } catch (error) {
-        failPendingRequest(requestId, conversation.id, assistantMessage.id, error)
-      }
+          assistantMessageId: assistantMessage.id,
+          modelLabel: resolvedRequestModel.model,
+          provider: resolvedRequestModel.provider
+        }
+      })
+    } catch (error) {
+      failPendingRequest(requestId, conversation.id, assistantMessage.id, error)
     }
   }
 
@@ -3110,10 +2832,15 @@ export function ChatPanel(): React.JSX.Element {
   const stop = async (): Promise<void> => {
     if (!activePending) return
     const [requestId, info] = activePending
-    if (info.kind === 'agent') await window.localAgent.agent.stop(requestId)
-    else if (info.kind === 'image') {
-      await window.localAgent.image.stop(requestId, comfyBaseUrl)
-    } else await window.localAgent.chat.stop(requestId)
+    // 停掉本会话全部 agent pending：运行中发第二条消息会起第二个循环，
+    // activePending 只是 conversationPendings[0]（最老一条）——只停它，
+    // 其余循环会在服务端变成幽灵继续跑（账本互相投喂、越滚越大）。
+    // 本地只冻结当前展示的这条，其余由各循环的 done 事件收尾。
+    await Promise.all(
+      conversationPendings
+        .filter(([, pending]) => pending.kind === 'agent')
+        .map(([id]) => window.localAgent.agent.stop(id)),
+    )
     updateMessage(info.conversationId, info.assistantId, (message) => ({
       ...message,
       status: 'done',
@@ -3147,14 +2874,15 @@ export function ChatPanel(): React.JSX.Element {
 
   const stopLoopAndRetry = async (): Promise<void> => {
     if (!activePending || restartingAfterLoopStop || !conversation) return
-    const [requestId, info] = activePending
-    if (info.kind === 'image') return
     setRestartingAfterLoopStop(true)
     try {
-      const accepted =
-        info.kind === 'agent'
-          ? await window.localAgent.agent.interruptRepetition(requestId)
-          : await window.localAgent.chat.interruptRepetition(requestId)
+      const accepted = (
+        await Promise.all(
+          conversationPendings
+            .filter(([, pending]) => pending.kind === 'agent')
+            .map(([id]) => window.localAgent.agent.interruptRepetition(id)),
+        )
+      ).every(Boolean)
       setActionNotice(
         accepted
           ? '已手动截断当前输出，将在本会话原地继续'
@@ -3205,7 +2933,6 @@ export function ChatPanel(): React.JSX.Element {
       .find((message) => message.role === 'user')
     if (!previous) return
     setComposerInput(previous.content)
-    if (messages[messageIndex]?.agentSteps?.length) setMode('agent')
   }
 
   const chooseMention = (entry: MentionEntry): void => {
@@ -3643,26 +3370,10 @@ export function ChatPanel(): React.JSX.Element {
             />
           ) : (
             <div className="empty-chat">
-              {mode === 'agent' ? (
-                <Bot size={18} className="empty-chat-icon" />
-              ) : mode === 'image' ? (
-                <ImageIcon size={18} className="empty-chat-icon" />
-              ) : (
-                <MessageSquareText size={18} className="empty-chat-icon" />
-              )}
-              <h2>
-                {mode === 'agent'
-                  ? '交给 Agent 处理'
-                  : mode === 'image'
-                    ? '使用本地工作流生成图片'
-                    : '开始本地对话'}
-              </h2>
+              <Bot size={18} className="empty-chat-icon" />
+              <h2>交给 Agent 处理</h2>
               <p>
-                {mode === 'agent'
-                  ? '描述目标，Agent 会按专业流程读取、精准修改并验证文件。'
-                  : mode === 'image'
-                    ? '选择 ComfyUI 工作流与模型，输入中文画面描述即可。'
-                    : '支持文本、代码、Markdown、图片、文件和截图粘贴。'}
+                描述目标，Agent 会按专业流程读取、精准修改并验证文件。
               </p>
             </div>
           )}
@@ -3687,7 +3398,7 @@ export function ChatPanel(): React.JSX.Element {
 
       <div
         ref={composerWrapRef}
-        className={`composer-wrap mode-${mode}`}
+        className="composer-wrap mode-agent"
         onDragOver={(event) => {
           event.preventDefault()
           event.currentTarget.classList.add('dragging')
@@ -3717,70 +3428,7 @@ export function ChatPanel(): React.JSX.Element {
           </button>
         )}
 
-        {mode === 'image' && imageQueueItems.length > 0 && (
-          <section className={`image-queue-panel ${imageQueueOpen ? 'open' : ''}`}>
-            <button
-              className="image-queue-summary"
-              onClick={() => setImageQueueOpen((value) => !value)}
-            >
-              <span>
-                <ImageIcon size={13} />
-                图片生成队列
-                <i>{imageQueueItems.length}</i>
-              </span>
-              <small>
-                {imageQueueItems.filter((item) => !item.queued).length} 项生成中
-                {imageBatchImageTotal > imageQueueItems.length
-                  ? ` · 共 ${imageBatchImageTotal} 张图`
-                  : ''}
-              </small>
-              <ChevronDown size={14} />
-            </button>
-            {imageQueueOpen && (
-              <div className="image-queue-list">
-                {imageQueueItems.map((item, index) => {
-                  const batch = imageBatches[item.requestId]
-                  return (
-                    <article className={item.queued ? 'queued' : 'running'} key={item.requestId}>
-                      <span>{item.queued ? index + 1 : <LoaderCircle size={12} className="spin" />}</span>
-                      <div>
-                        <strong>{item.title}</strong>
-                        <small>{item.status}</small>
-                        {batch && batch.total > 1 && (
-                          <div className="image-queue-subrows">
-                            {batch.states.map((state, subIndex) => (
-                              <span className={`image-queue-subrow ${state}`} key={subIndex}>
-                                {state === 'done' ? (
-                                  <Check size={10} />
-                                ) : state === 'failed' ? (
-                                  <X size={10} />
-                                ) : state === 'running' ? (
-                                  <LoaderCircle size={10} className="spin" />
-                                ) : (
-                                  <i />
-                                )}
-                                第 {subIndex + 1}/{batch.total} 张
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <button
-                        onClick={() => void stopImageRequest(item.requestId)}
-                        title="停止此图片任务"
-                      >
-                        <X size={12} />
-                      </button>
-                    </article>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
-        {mode !== 'image' && (
-          <ComposerAttachmentStrip hasAttachments={attachments.length > 0}>
+        <ComposerAttachmentStrip hasAttachments={attachments.length > 0}>
             {attachments.map((attachment, index) => (
               attachment.kind === 'image' && attachment.thumbnail ? (
                 <figure
@@ -3838,11 +3486,8 @@ export function ChatPanel(): React.JSX.Element {
               )
             ))}
           </ComposerAttachmentStrip>
-        )}
 
         <div className="composer-tools">
-          {mode !== 'image' ? (
-            <>
               <button
                 className="composer-tool composer-tool-icon"
                 onClick={() => fileInputRef.current?.click()}
@@ -3851,34 +3496,19 @@ export function ChatPanel(): React.JSX.Element {
               >
                 <Paperclip size={14} />
               </button>
-              {/* 连续上下文开启时主进程已禁用历史 grep，开关无意义，直接隐藏。 */}
-              {!continuousContext && (
-                <button
-                  className={`composer-tool composer-tool-icon history-read-toggle ${historyEnabled ? 'on' : ''}`}
-                  onClick={() => setHistoryEnabled((value) => !value)}
-                  aria-label="会话历史检索"
-                  aria-pressed={historyEnabled}
-                  title={
-                    historyEnabled
-                      ? '历史记录检索已开启：AI 可 grep 会话历史，点击关闭'
-                      : '历史记录检索已关闭：AI 无法读取会话历史，点击开启'
-                  }
-                >
-                  <History size={14} />
-                </button>
-              )}
+              {/* 历史 grep 开关：历史已随上下文连续携带，开启后模型可 grep 会话历史归档。 */}
               <button
-                className={`composer-tool composer-tool-icon context-continuity-toggle ${continuousContext ? 'on' : ''}`}
-                onClick={() => setContinuousContext((value) => !value)}
-                aria-label="连续上下文"
-                aria-pressed={continuousContext}
+                className={`composer-tool composer-tool-icon history-read-toggle ${historyEnabled ? 'on' : ''}`}
+                onClick={() => setHistoryEnabled((value) => !value)}
+                aria-label="会话历史检索"
+                aria-pressed={historyEnabled}
                 title={
-                  continuousContext
-                    ? '连续上下文已开启：新消息携带最近对话原文，保持前缀命中 KV 缓存，点击改为每轮重置'
-                    : '连续上下文已关闭：每轮仅携带当前消息，点击开启连续上下文'
+                  historyEnabled
+                    ? '历史记录检索已开启：AI 可 grep 会话历史，点击关闭'
+                    : '历史记录检索已关闭：AI 无法读取会话历史，点击开启'
                 }
               >
-                <Link2 size={14} />
+                <History size={14} />
               </button>
               <div className="composer-skill-picker">
                 <button
@@ -3943,7 +3573,7 @@ export function ChatPanel(): React.JSX.Element {
                   ? activeFilePath.split(/[\\/]/).pop()
                   : ''}
               </button>
-              {running && activePending?.[1].kind !== 'image' && !contextCompacting && (
+              {running && !contextCompacting && (
                 <button
                   type="button"
                   className="composer-tool loop-stop-retry"
@@ -3955,34 +3585,10 @@ export function ChatPanel(): React.JSX.Element {
                   {restartingAfterLoopStop ? '截断中' : '终止重发'}
                 </button>
               )}
-            </>
-          ) : (
-            <>
-              <button
-                className="image-settings-trigger"
-                onClick={() => setImageSettingsOpen(true)}
-                title="打开图片生成设置"
-              >
-                <Settings2 size={13} />
-                <span>
-                  {selectedComfyWorkflow
-                    ? `${selectedComfyWorkflow.name} · ${selectedImageSizeLabel} · ${selectedImageSteps} Steps`
-                    : discoveringWorkflows
-                      ? '正在读取本地工作流'
-                      : '配置图片生成'}
-                </span>
-              </button>
-              {imagePendingCount > 0 && (
-                <span className="image-queue-badge">队列 {imagePendingCount}</span>
-              )}
-            </>
-          )}
-          {mode === 'agent' && (
             <span className="agent-scope">
               <FilePlus2 size={13} />
               {workspaceRoot ? `CWD：${workspaceRoot.split(/[\\/]/).pop()}` : '未设置 CWD'}
             </span>
-          )}
           {lmContextState && (
             <ContextRing
               used={lmContextState.usedTokens}
@@ -3996,9 +3602,9 @@ export function ChatPanel(): React.JSX.Element {
         <div
           className={`composer ${
             running && activePending?.[1].kind === 'agent' ? 'accepting-guidance' : ''
-          } ${mode === 'image' && imagePendingCount > 0 ? 'image-queue-active' : ''}`}
+          }`}
         >
-          {mode !== 'image' && mentionSuggestions.length > 0 && (
+          {mentionSuggestions.length > 0 && (
             <div className="mention-popup">
               <div className="mention-title">
                 <AtSign size={12} /> 引用文件
@@ -4028,7 +3634,6 @@ export function ChatPanel(): React.JSX.Element {
               syncComposerInputState(event.target.value)
             }}
             onPaste={(event) => {
-              if (mode === 'image') return
               const files = event.clipboardData.files
               if (files.length) {
                 event.preventDefault()
@@ -4055,35 +3660,11 @@ export function ChatPanel(): React.JSX.Element {
                 ? 'Agent 正在等待你确认操作，请在消息流中处理审批'
                 : running && activePending?.[1].kind === 'agent'
                 ? 'Agent 正在工作，可随时补充细节或纠正方向'
-                : mode === 'agent'
-                ? '描述任务，输入 @ 引用文件，高亮代码会自动携带'
-                : mode === 'image'
-                  ? '用中文描述想要的画面，AI 会生成并丰富英文 Prompt'
-                  : '输入消息，支持 @文件、拖入附件和粘贴截图'
+                : '描述任务，输入 @ 引用文件，高亮代码会自动携带'
             }
             rows={3}
           />
-          {mode === 'image' ? (
-            <>
-              <button
-                className={`send-button ${imagePendingCount > 0 ? 'queue-add' : ''}`}
-                onClick={() => void sendMessage()}
-                disabled={!hasInput || !selectedComfyWorkflow || hasBlockingPending}
-                title={imagePendingCount > 0 ? '加入图片队列' : '生成图片'}
-              >
-                {imagePendingCount > 0 ? <Plus size={16} /> : <Sparkles size={16} />}
-              </button>
-              {imagePendingCount > 0 && (
-                <button
-                  className="send-button stop image-stop"
-                  onClick={() => void stop()}
-                  title="停止当前图片生成"
-                >
-                  <Square size={14} fill="currentColor" />
-                </button>
-              )}
-            </>
-          ) : running ? (
+          {running ? (
             <>
               {activePending?.[1].kind === 'agent' && (
                 <button
@@ -4354,148 +3935,6 @@ export function ChatPanel(): React.JSX.Element {
         </div>
       </div>
 
-      {mode === 'image' && imageSettingsOpen && (
-        <div
-          className="image-settings-backdrop"
-          role="presentation"
-          onPointerDown={() => setImageSettingsOpen(false)}
-        >
-          <section
-            className="image-settings-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label="图片生成设置"
-            onPointerDown={(event) => event.stopPropagation()}
-          >
-            <header>
-              <div>
-                <span className="image-settings-icon"><ImageIcon size={18} /></span>
-                <div>
-                  <strong>图片生成设置</strong>
-                  <small>配置实时生效，直接调用本地 ComfyUI 工作流</small>
-                </div>
-              </div>
-              <button onClick={() => setImageSettingsOpen(false)} title="关闭">
-                <X size={17} />
-              </button>
-            </header>
-
-            <div className="image-settings-content">
-              <section className="image-settings-card">
-                <div className="image-settings-card-title">
-                  <div>
-                    <strong>本地工作流</strong>
-                    <small>自动读取 G:\StabilityMatrix\data</small>
-                  </div>
-                  <button
-                    className="image-settings-refresh"
-                    onClick={() => void discoverComfyWorkflows()}
-                    disabled={discoveringWorkflows}
-                    title="重新读取本地工作流"
-                  >
-                    <RefreshCw size={14} className={discoveringWorkflows ? 'spin' : ''} />
-                    刷新
-                  </button>
-                </div>
-                {selectedComfyWorkflow ? (
-                  <label className="image-settings-field">
-                    <span>工作流</span>
-                    <MacSelect
-                      value={selectedComfyWorkflow.id}
-                      ariaLabel="选择工作流"
-                      groups={[{
-                        options: comfyWorkflows.map((workflow) => ({
-                          value: workflow.id,
-                          label: workflow.name
-                        }))
-                      }]}
-                      onChange={setSelectedComfyWorkflowId}
-                    />
-                    <small title={selectedComfyWorkflow.sourcePath}>
-                      {selectedComfyWorkflow.sourcePath}
-                    </small>
-                  </label>
-                ) : (
-                  <div className="image-settings-empty">
-                    {discoveringWorkflows ? (
-                      <><LoaderCircle size={18} className="spin" /> 正在读取本地工作流</>
-                    ) : (
-                      <><ImageIcon size={18} /> 暂未发现可执行的图片工作流</>
-                    )}
-                  </div>
-                )}
-              </section>
-
-              <section className="image-settings-card">
-                <div className="image-settings-card-title">
-                  <div>
-                    <strong>生成参数</strong>
-                    <small>保留工作流中的 VAE 与其余节点配置</small>
-                  </div>
-                </div>
-                <div className="image-settings-grid">
-                  <label className="image-settings-field">
-                    <span>模型</span>
-                    <MacSelect
-                      value={selectedImageModel}
-                      disabled={!selectedComfyWorkflow}
-                      ariaLabel="选择模型"
-                      groups={[{
-                        options: imageModelOptions.map((item) => ({ value: item, label: item }))
-                      }]}
-                      onChange={(value) =>
-                        selectedComfyWorkflow &&
-                        updateComfyWorkflow(selectedComfyWorkflow.id, {
-                          selectedModel: value
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-                {selectedComfyWorkflow && (
-                  <small className="image-size-note">
-                    画面比例、尺寸与采样步数由 AI 在生成时自行决定，默认 1:1
-                  </small>
-                )}
-              </section>
-
-              <section className="image-settings-card">
-                <div className="image-settings-card-title">
-                  <div>
-                    <strong>ComfyUI 服务</strong>
-                    <small>{comfyInspection?.message || '等待连接检测'}</small>
-                  </div>
-                  <span className={`comfy-state ${comfyInspection?.connected ? 'online' : ''}`}>
-                    <i />
-                    {inspectingComfy
-                      ? '检测中'
-                      : comfyInspection?.connected
-                        ? '已连接'
-                        : '未连接'}
-                  </span>
-                </div>
-                <label className="image-settings-field">
-                  <span>服务地址</span>
-                  <input
-                    value={comfyBaseUrl}
-                    onChange={(event) => setComfyBaseUrl(event.target.value)}
-                    placeholder="http://127.0.0.1:8188"
-                  />
-                </label>
-                <button
-                  className="image-unload-button"
-                  onClick={() => void unloadComfyModels()}
-                  disabled={freeingComfy || imagePendingCount > 0}
-                  title={imagePendingCount > 0 ? '图片队列运行时不能卸载模型' : '卸载图片模型并释放显存'}
-                >
-                  {freeingComfy ? <LoaderCircle size={14} className="spin" /> : <Square size={12} />}
-                  {freeingComfy ? '正在释放显存' : '卸载当前图片模型'}
-                </button>
-              </section>
-            </div>
-          </section>
-        </div>
-      )}
 
       {previewImage && (
         <div

@@ -36,7 +36,6 @@
   --orange: var(--mac-orange);
   --shadow: 0 38px 110px rgba(0, 0, 0, .65);
 }
-
 html, body, #root { background: #0d1017; }
 body {
   color: var(--mac-label);
@@ -65,7 +64,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 ::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 99px; background: rgba(235,235,245,.3); background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(235,235,245,.44); background-clip: padding-box; }
-
 /* Unified macOS window instead of three prototype cards. */
 .app-shell {
   grid-template-rows: 52px minmax(0, 1fr) 22px;
@@ -104,7 +102,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .resize-handle.vertical { z-index: 90; width: 1px; margin: 0; background: rgba(255,255,255,.055); }
 .resize-handle.vertical::after { top: 0; bottom: 0; left: -3px; width: 7px; background: transparent; }
 .resize-handle.vertical:hover::after, body.is-resizing .resize-handle.vertical::after { left: -1px; width: 3px; border-radius: 0; background: var(--mac-blue); }
-
 /* Sidebar, explorer and search. */
 .navigation-shell .activity-bar { width: 58px; padding: 9px 7px; border-right: 1px solid rgba(255,255,255,.07); background: rgba(8,15,27,.23); box-shadow: none; }
 .activity-logo { width: 42px; height: 38px; margin: 0 0 7px; border-bottom-color: rgba(255,255,255,.08); color: rgba(255,255,255,.83); }
@@ -128,8 +125,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .navigation-shell .tree-row.selected { background:rgba(10,132,255,.16); }
 .navigation-shell .tree-row.selected::before { position:absolute; left:1px; width:2px; height:16px; border-radius:2px; background:#64b5ff; content:""; }
 .navigation-shell .workspace-root-node.cwd > .tree-group > .tree-row:first-child { background:transparent; color:#fff; font-weight:600; }
-.project-open-empty, .skills-empty, .image-settings-empty, .token-chart-empty { border: 0; border-radius: 12px; background: rgba(255,255,255,.035); box-shadow: inset 0 1px rgba(255,255,255,.045); }
-
+.project-open-empty, .skills-empty, .token-chart-empty { border: 0; border-radius: 12px; background: rgba(255,255,255,.035); box-shadow: inset 0 1px rgba(255,255,255,.045); }
 /* Native-feeling toolbar controls and menus. */
 .chat-header, .workspace-toolbar { min-height: 54px; border-bottom-color: rgba(255,255,255,.075); background: var(--mac-toolbar); box-shadow: inset 0 -1px rgba(0,0,0,.2); backdrop-filter: blur(38px) saturate(175%); }
 .chat-header { z-index: 320; height: 54px; padding: 0 12px; }
@@ -145,7 +141,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-color: rgba(255,255,255,.16); background: linear-gradient(180deg, rgba(255,255,255,.18), rgba(255,255,255,.1)); color: #fff;
 }
 .session-current { width: min(300px,100%); height: 30px; border-radius: 8px; }
-.session-popover, .project-context-menu, .editor-tab-context, .mention-popup, .image-context-menu, .task-progress-popover, .image-queue-panel {
+.session-popover, .project-context-menu, .editor-tab-context, .mention-popup, .image-context-menu, .task-progress-popover {
   border: 1px solid rgba(255,255,255,.15); border-radius: 12px; background: rgba(47,51,62,.91);
   box-shadow: 0 22px 54px rgba(0,0,0,.56), inset 0 1px rgba(255,255,255,.1); backdrop-filter: blur(44px) saturate(185%);
 }
@@ -154,7 +150,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .primary-button, .primary, .send-button:not(.stop) { border-color: rgba(78,164,255,.65); background: linear-gradient(180deg,#2494ff,#0879e8); box-shadow: inset 0 1px rgba(255,255,255,.3), 0 5px 16px rgba(0,91,210,.3); color:#fff; }
 .primary-button:hover, .primary:hover, .send-button:not(.stop):hover { background: linear-gradient(180deg,#45a4ff,#0a84ff); }
 .danger-text-button, .ghost-button.danger, .danger { color: #ff6961; }
-
 /* Chat, reasoning, tools and composer. */
 /* 消息区不自带灰底：透明继承 .chat-column 底色，避免叠加发灰。 */
 .chat-scroll-region { background: transparent; }
@@ -181,9 +176,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 input::placeholder, textarea::placeholder { color:rgba(235,235,245,.34); }
 .selection-chip, .attachment-chip, .image-attachment-chip, .cwd-badge { border-color:rgba(10,132,255,.22); border-radius:7px; background:rgba(10,132,255,.13); color:#8cc8ff; }
 .chat-minimap-panel, .scroll-to-bottom-button, .task-progress-orb { border:1px solid rgba(255,255,255,.13); background:rgba(49,53,65,.88); box-shadow:0 12px 30px rgba(0,0,0,.36),inset 0 1px rgba(255,255,255,.1); backdrop-filter:blur(30px); }
-
 /* Editor, tabs, diff and terminal. */
-.workspace-title-icon, .empty-orb, .editor-empty-mark, .image-settings-icon { border:1px solid rgba(100,210,255,.18); background:linear-gradient(145deg,rgba(10,132,255,.25),rgba(94,92,230,.16)); box-shadow:0 12px 34px rgba(0,85,185,.2),inset 0 1px rgba(255,255,255,.13); color:#80c7ff; }
+.workspace-title-icon, .empty-orb, .editor-empty-mark { border:1px solid rgba(100,210,255,.18); background:linear-gradient(145deg,rgba(10,132,255,.25),rgba(94,92,230,.16)); box-shadow:0 12px 34px rgba(0,85,185,.2),inset 0 1px rgba(255,255,255,.13); color:#80c7ff; }
 .editor-tabs { height:39px; padding:5px 7px 4px; border-bottom:1px solid rgba(255,255,255,.06); background:rgba(31,34,42,.92); box-shadow:inset 0 -1px rgba(0,0,0,.24); }
 .editor-tab { height:30px; border:0; border-radius:8px; color:var(--mac-secondary); }
 .editor-tab:hover { background:rgba(255,255,255,.065); }
@@ -204,21 +198,19 @@ input::placeholder, textarea::placeholder { color:rgba(235,235,245,.34); }
 .agent-inline-diff-bar { border-color:rgba(255,255,255,.1); border-radius:9px; background:rgba(46,49,59,.94); box-shadow:0 8px 22px rgba(0,0,0,.36); }
 .diff-review-actions button:first-child { color:#ff6961; }
 .diff-review-actions button:last-child { color:#55dc78; }
-
 /* Every form and every modal/sheet uses one macOS material system. */
-.field-label input, .field-label textarea, .field-label select, .instructions-editor, .image-settings-field input, .image-settings-field select,
 .token-chart-date-filter input[type='date'], .search-box, .session-search, .tree-rename-input {
   border:1px solid rgba(255,255,255,.11); border-radius:8px; background:rgba(7,9,14,.42); box-shadow:inset 0 1px 2px rgba(0,0,0,.2),0 1px rgba(255,255,255,.035); color:var(--mac-label);
 }
-.field-label input:hover, .field-label textarea:hover, .field-label select:hover, .instructions-editor:hover, .image-settings-field input:hover, .image-settings-field select:hover { border-color:rgba(255,255,255,.18); }
-.field-label input:focus, .field-label textarea:focus, .field-label select:focus, .instructions-editor:focus, .image-settings-field input:focus, .image-settings-field select:focus { border-color:rgba(10,132,255,.82); box-shadow:0 0 0 3px rgba(10,132,255,.24); }
+.field-label input:hover, .field-label textarea:hover, .field-label select:hover, .instructions-editor:hover { border-color:rgba(255,255,255,.18); }
+.field-label input:focus, .field-label textarea:focus, .field-label select:focus, .instructions-editor:focus { border-color:rgba(10,132,255,.82); box-shadow:0 0 0 3px rgba(10,132,255,.24); }
 input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
 .toggle-track { border:0; background:rgba(120,120,128,.42); box-shadow:inset 0 1px 2px rgba(0,0,0,.24); }
 .creation-confirm-toggle.active .toggle-track, .skill-toggle input:checked + .toggle-track { background:var(--mac-green); }
-.settings-modal-backdrop, .image-settings-backdrop, .about-modal-backdrop, .token-chart-overlay, .agent-approval-backdrop, .skill-editor-overlay {
+.settings-modal-backdrop, .about-modal-backdrop, .token-chart-overlay, .agent-approval-backdrop, .skill-editor-overlay {
   inset:52px 0 22px; padding:26px; background:rgba(4,6,10,.4); backdrop-filter:blur(20px) saturate(130%);
 }
-.settings-modal, .image-settings-dialog, .about-modal, .token-chart-modal, .agent-approval-dialog, .skill-editor, .project-name-dialog {
+.settings-modal, .about-modal, .token-chart-modal, .agent-approval-dialog, .skill-editor, .project-name-dialog {
   overflow:hidden; border:1px solid rgba(255,255,255,.15); border-radius:16px;
   background:
     radial-gradient(circle at 8% 0, rgba(10,132,255,.16), transparent 34%),
@@ -227,17 +219,16 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
   box-shadow:0 38px 110px rgba(0,0,0,.65),inset 0 1px rgba(255,255,255,.11); backdrop-filter:blur(52px) saturate(185%);
 }
 .settings-modal { width:min(980px,calc(100vw - 64px)); max-height:calc(100vh - 112px); }
-.settings-modal>.panel-header, .image-settings-dialog>header, .token-chart-header, .skill-editor>header { min-height:62px; padding:0 18px; border-bottom:1px solid rgba(255,255,255,.085); background:rgba(255,255,255,.035); box-shadow:inset 0 -1px rgba(0,0,0,.2); }
-.settings-modal .settings-content, .image-settings-content, .token-chart-content { padding:18px; background:rgba(12,14,19,.16); }
-.settings-group, .image-settings-card, .token-chart-summary article, .remote-config-card, .active-model-card, .skill-item,
+.settings-modal>.panel-header, .token-chart-header, .skill-editor>header { min-height:62px; padding:0 18px; border-bottom:1px solid rgba(255,255,255,.085); background:rgba(255,255,255,.035); box-shadow:inset 0 -1px rgba(0,0,0,.2); }
+.settings-modal .settings-content, .token-chart-content { padding:18px; background:rgba(12,14,19,.16); }
 .token-model-row, .token-call-row, .token-calendar, .token-call-detail {
   border:1px solid rgba(151,190,255,.1); border-radius:12px;
   background:linear-gradient(145deg,rgba(106,145,205,.085),rgba(170,112,219,.035)),rgba(255,255,255,.025);
   box-shadow:inset 0 1px rgba(255,255,255,.055),0 4px 16px rgba(0,0,0,.12);
 }
-.settings-group:hover, .image-settings-card:hover, .skill-item:hover, .token-model-row:hover, .token-call-row:hover { border-color:rgba(255,255,255,.12); background:rgba(255,255,255,.07); }
-.settings-group h3, .settings-title-row strong, .image-settings-card-title strong { color:var(--mac-label); font-size:13px; font-weight:600; }
-.settings-title-row p, .image-settings-card-title small, .settings-autosave-status { color:var(--mac-tertiary); }
+.settings-group:hover, .skill-item:hover, .token-model-row:hover, .token-call-row:hover { border-color:rgba(255,255,255,.12); background:rgba(255,255,255,.07); }
+.settings-group h3, .settings-title-row strong { color:var(--mac-label); font-size:13px; font-weight:600; }
+.settings-title-row p, .settings-autosave-status { color:var(--mac-tertiary); }
 .settings-link-button, .markdown-preview a { color:#64b5ff; }
 .token-chart-toolbar, .token-chart-legend, .token-chart-date-filter, .token-call-detail-header { border-color:rgba(255,255,255,.075); background:rgba(0,0,0,.12); }
 .token-chart-ranges { padding:2px; border-radius:8px; background:rgba(0,0,0,.24); }
@@ -254,18 +245,15 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
 .about-modal dl { overflow:hidden; border:1px solid rgba(255,255,255,.08); border-radius:11px; background:rgba(0,0,0,.16); }
 .about-modal dl>div { border-bottom-color:rgba(255,255,255,.07); }
 .about-close { top:13px; right:13px; border-radius:50%; background:rgba(120,120,128,.26); }
-
 /* Menus, images and layering. */
 .project-context-menu button, .editor-tab-context button, .image-context-menu button { border-radius:6px; }
 .project-context-menu button:hover, .editor-tab-context button:hover, .image-context-menu button:hover { background:var(--mac-blue); color:#fff; }
 .generated-image-item, .message-image-thumbnail, .image-preview { overflow:hidden; border:1px solid rgba(255,255,255,.1); border-radius:12px; background:rgba(0,0,0,.18); box-shadow:0 8px 24px rgba(0,0,0,.25); }
 .message-image-lightbox { background:rgba(5,6,10,.78); backdrop-filter:blur(24px) saturate(130%); }
-.image-queue-badge { border-color:rgba(100,210,255,.23); background:rgba(10,132,255,.16); color:#8fd0ff; }
 .chat-header, .session-history-wrap { overflow:visible; isolation:isolate; }
 .session-history-wrap { z-index:4; }
 .session-popover { z-index:1000; }
 .chat-scroll-region { z-index:1; }
-
 /* Custom menu replaces Chromium's Windows-looking native select popup. */
 .mac-select { min-width:0; flex:1; }
 .mac-select-trigger {
@@ -291,7 +279,6 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
 .mac-select-group>button.selected { font-weight:600; }
 .mac-select-group>button svg { color:#fff; }
 @keyframes mac-menu-in { from { opacity:0; transform:translateY(-4px) scale(.985); } to { opacity:1; transform:none; } }
-
 /* Composer footer is a flat macOS toolbar, never a row of boxed widgets. */
 .composer-footer-controls { gap:3px; padding:2px; border:0; background:transparent; box-shadow:none; }
 .composer-footer-controls .mode-picker,
@@ -328,7 +315,6 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
 .composer-footer-controls .model-picker { min-width:150px; padding:0 3px 0 8px; }
 .composer-footer-controls .model-refresh { width:26px; height:26px; border:0; border-radius:6px; background:transparent; }
 .composer-footer-controls .model-refresh:hover { background:rgba(255,255,255,.1); }
-
 /* Compact chat can shrink without forcing the workspace offscreen. */
 .chat-column, .chat-panel, .chat-scroll-region, .message-list, .message-card, .message-body,
 .assistant-content-wrap, .agent-execution-stream, .agent-timeline, .agent-step-card, .agent-step-content, .agent-step-fold,
@@ -341,7 +327,6 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
 .composer-footer-controls { overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
 .composer-footer-controls::-webkit-scrollbar { display:none; }
 .composer-footer-controls .model-picker { min-width:105px; }
-
 /* Fully custom calendar; Chromium's Windows date popup is not used. */
 .mac-date-picker { position:relative; min-width:150px; }
 .mac-date-trigger { display:flex; width:100%; height:29px; align-items:center; justify-content:space-between; gap:10px; padding:0 9px; border:1px solid rgba(255,255,255,.11); border-radius:7px; background:linear-gradient(180deg,rgba(255,255,255,.12),rgba(255,255,255,.065)); box-shadow:inset 0 1px rgba(255,255,255,.075),0 1px 2px rgba(0,0,0,.22); color:var(--mac-label); }
@@ -359,7 +344,6 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
 .mac-calendar-days button.selected { background:var(--mac-blue); box-shadow:none; color:#fff; }
 .mac-calendar-popover>footer { display:flex; justify-content:flex-end; margin-top:6px; padding-top:6px; border-top:1px solid rgba(255,255,255,.08); }
 .mac-calendar-popover>footer button { color:#64b5ff; }
-
 /* ChatGPT-inspired neutral dark application chrome.
    Monaco/editor content keeps its own independent theme and is intentionally not targeted. */
 :root {
@@ -392,14 +376,12 @@ input[type=checkbox], input[type=radio] { accent-color:var(--mac-blue); }
   --accent-soft:rgba(255,255,255,.1);
   --cyan:#d7d7d7;
 }
-
 html, body, #root { background:#080808; }
 body::before { background:#080808; filter:none; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   box-shadow:0 0 0 2px rgba(255,255,255,.24) !important;
 }
 ::selection { background:rgba(255,255,255,.2); color:#fff; }
-
 .app-shell { background:#0a0a0a; box-shadow:inset 0 0 0 1px rgba(255,255,255,.045); }
 .titlebar { border-bottom-color:rgba(255,255,255,.065); background:#111; box-shadow:0 1px 0 rgba(0,0,0,.55); backdrop-filter:none; }
 .brand-glyph, .about-logo {
@@ -409,7 +391,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color:#f4f4f4;
 }
 .titlebar-about:hover { background:#242424; }
-
 .navigation-shell { background:#0a0a0a; backdrop-filter:none; }
 .navigation-shell .activity-bar { border-right-color:rgba(255,255,255,.055); background:#080808; }
 .navigation-shell .left-panel, .project-sidebar, .search-panel { background:#0a0a0a; }
@@ -434,8 +415,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .chat-minimap-list > button.hovered .chat-minimap-message strong,
 .chat-minimap-list > button.current .chat-minimap-message strong { color:#4cd964; }
 .chat-minimap-list > button.current .chat-minimap-number { background:transparent; color:#4cd964; }
-.project-open-empty, .skills-empty, .image-settings-empty, .token-chart-empty { background:#151515; box-shadow:inset 0 1px rgba(255,255,255,.035); }
-
+.project-open-empty, .skills-empty, .token-chart-empty { background:#151515; box-shadow:inset 0 1px rgba(255,255,255,.035); }
 .chat-column { border-left-color:rgba(255,255,255,.055); background:#101010; box-shadow:none; backdrop-filter:none; }
 .chat-header { border-bottom-color:rgba(255,255,255,.065); background:#151515; box-shadow:none; backdrop-filter:none; }
 .chat-scroll-region { background: transparent; }
@@ -469,7 +449,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .context-meter i { background:#cfcfcf; }
 .context-ring-arc { stroke:#d2d2d2; }
 .scroll-to-bottom-button:hover { border-color:rgba(255,255,255,.18); background:#303030; color:#fff; }
-
 .composer-wrap { border-top-color:rgba(255,255,255,.055); background:#101010; backdrop-filter:none; }
 .composer { border-color:rgba(255,255,255,.11); background:#242424; box-shadow:0 10px 28px rgba(0,0,0,.32); backdrop-filter:none; }
 .composer:focus-within, .composer-wrap.mode-agent .composer:focus-within { border-color:rgba(255,255,255,.34); box-shadow:0 0 0 2px rgba(255,255,255,.09),0 12px 30px rgba(0,0,0,.36); }
@@ -504,7 +483,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .composer-footer-controls .reasoning-effort-picker:hover,
 .composer-footer-controls .model-picker:hover,
 .composer-footer-controls .creation-confirm-toggle:hover { background:#242424; }
-
 .session-current, .model-picker, .permission-picker, .thinking-picker, .mode-picker,
 .toolbar-button, .icon-button, .secondary-button, .ghost-button, .primary-small {
   border-color:rgba(255,255,255,.09);
@@ -515,9 +493,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .toolbar-button:hover, .icon-button:hover, .secondary-button:hover, .ghost-button:hover, .primary-small:hover { border-color:rgba(255,255,255,.13); background:#292929; }
 .primary-button, .primary, .send-button:not(.stop) { border-color:#ececec; background:#ececec; box-shadow:none; color:#111; }
 .primary-button:hover, .primary:hover, .send-button:not(.stop):hover { background:#fff; }
-
 .session-popover, .project-context-menu, .editor-tab-context, .mention-popup, .image-context-menu,
-.task-progress-popover, .image-queue-panel, .composer-skill-menu, .mac-select-menu, .mac-calendar-popover {
+.task-progress-popover, .composer-skill-menu, .mac-select-menu, .mac-calendar-popover {
   border-color:rgba(255,255,255,.11);
   background:#242424;
   box-shadow:0 18px 48px rgba(0,0,0,.62),inset 0 1px rgba(255,255,255,.05);
@@ -526,44 +503,35 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .mac-select.open .mac-select-trigger { border-color:rgba(255,255,255,.24); box-shadow:0 0 0 2px rgba(255,255,255,.08); }
 .mac-select-group>button:hover, .project-context-menu button:hover, .editor-tab-context button:hover, .image-context-menu button:hover { background:#343434; }
 .composer-skill-menu>button.selected { background:#343434; color:#f1f1f1; }
-
-.settings-modal-backdrop, .image-settings-backdrop, .about-modal-backdrop, .token-chart-overlay, .agent-approval-backdrop { background:rgba(0,0,0,.72); backdrop-filter:blur(10px); }
-.settings-modal, .image-settings-dialog, .about-modal, .token-chart-modal, .agent-approval-dialog, .skill-editor {
+.settings-modal-backdrop, .about-modal-backdrop, .token-chart-overlay, .agent-approval-backdrop { background:rgba(0,0,0,.72); backdrop-filter:blur(10px); }
+.settings-modal, .about-modal, .token-chart-modal, .agent-approval-dialog, .skill-editor {
   border-color:rgba(255,255,255,.1);
   background:#171717;
   box-shadow:0 28px 90px rgba(0,0,0,.72),inset 0 1px rgba(255,255,255,.045);
 }
-.settings-modal>.panel-header, .image-settings-dialog>header, .token-chart-header, .skill-editor>header { border-bottom-color:rgba(255,255,255,.07); background:#1b1b1b; }
-.settings-modal .settings-content, .image-settings-content, .token-chart-content { background:#121212; }
-.settings-group, .image-settings-card, .token-chart-summary article, .remote-config-card, .active-model-card,
+.settings-modal>.panel-header, .token-chart-header, .skill-editor>header { border-bottom-color:rgba(255,255,255,.07); background:#1b1b1b; }
+.settings-modal .settings-content, .token-chart-content { background:#121212; }
 .token-model-row, .token-call-row, .token-calendar, .token-call-detail { border-color:rgba(255,255,255,.075); background:#1d1d1d; box-shadow:none; }
-.settings-group:hover, .image-settings-card:hover, .skill-item:hover, .token-model-row:hover, .token-call-row:hover { border-color:rgba(255,255,255,.12); background:#222; }
+.settings-group:hover, .skill-item:hover, .token-model-row:hover, .token-call-row:hover { border-color:rgba(255,255,255,.12); background:#222; }
 .field-label input:focus, .field-label textarea:focus, .field-label select:focus, .instructions-editor:focus,
-.image-settings-field input:focus, .image-settings-field select:focus { border-color:rgba(255,255,255,.28); box-shadow:0 0 0 2px rgba(255,255,255,.08); }
 .settings-link-button, .markdown-preview a, .mac-calendar-popover>footer button { color:#d4d4d4; }
-
 .token-model-bar .input, .token-chart-legend i.input { background:#d2d2d2; }
 .token-model-bar .output, .token-chart-legend i.output { background:#777; }
 .token-days>button.used { border-color:rgba(255,255,255,calc(.1 + var(--heat)*.22)); background:rgba(255,255,255,calc(.035 + var(--heat)*.15)); }
 .token-days>button.selected { box-shadow:inset 0 0 0 2px #d5d5d5; }
 .mac-calendar-days button.today { box-shadow:inset 0 0 0 1px rgba(255,255,255,.42); color:#e0e0e0; }
 .mac-calendar-days button.selected { background:#e2e2e2; color:#111; }
-.image-queue-badge { border-color:rgba(255,255,255,.12); background:#252525; color:#d8d8d8; }
 input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
-
 .statusbar { border-top-color:rgba(255,255,255,.055); background:#0b0b0b; }
 .terminal-panel, .xterm-host, .file-run-output { background:#0b0b0b; }
-
 @media (max-width:1180px) {
   .titlebar-workspace, .status-center { display:none; }
-  .settings-modal-backdrop, .image-settings-backdrop, .about-modal-backdrop, .token-chart-overlay, .skill-editor-overlay { padding:16px; }
+.settings-modal-backdrop, .about-modal-backdrop, .token-chart-overlay, .skill-editor-overlay { padding:16px; }
 }
 @media (prefers-reduced-transparency:reduce) {
   .titlebar, .navigation-shell, .chat-column, .chat-header, .workspace-toolbar, .composer,
-  .settings-modal, .image-settings-dialog, .about-modal, .token-chart-modal, .skill-editor,
   .session-popover, .project-context-menu, .editor-tab-context { backdrop-filter:none; }
 }
-
 /* Chat surface behavior: content owns its natural height; the conversation is the only scroller. */
 .agent-step-card > p,
 .agent-step-content,
@@ -575,7 +543,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   scrollbar-gutter: auto !important;
   overscroll-behavior: auto !important;
 }
-
 .agent-step-card pre,
 .agent-step-detail pre,
 .agent-operation-detail pre,
@@ -585,7 +552,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-
 /* Inputs keep one stable surface on hover/focus; Monaco remains intentionally outside this scope. */
 .composer,
 .composer:hover,
@@ -603,7 +569,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   box-shadow: none !important;
   transition: none !important;
 }
-
 .field-label input,
 .field-label select,
 .field-label textarea,
@@ -611,8 +576,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
 .prompt-create textarea,
 .mcp-tool textarea,
 .instructions-editor,
-.image-settings-field input,
-.image-settings-field select,
 .session-search,
 .search-box,
 .tree-rename-input,
@@ -621,7 +584,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
 .mac-date-trigger {
   transition: none !important;
 }
-
 .field-label input:hover,
 .field-label input:focus,
 .field-label select:hover,
@@ -636,10 +598,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
 .mcp-tool textarea:focus,
 .instructions-editor:hover,
 .instructions-editor:focus,
-.image-settings-field input:hover,
-.image-settings-field input:focus,
-.image-settings-field select:hover,
-.image-settings-field select:focus,
 .session-search:hover,
 .session-search:focus-within,
 .search-box:hover,
@@ -657,7 +615,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   outline: none !important;
   box-shadow: none !important;
 }
-
 /* Composer rows share one baseline and one compact control height. */
 .composer-tools,
 .composer-footer-controls {
@@ -667,16 +624,12 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   align-items: center !important;
   padding: 0 4px !important;
 }
-
 .composer-tools > *,
 .composer-footer-controls > * {
   align-self: center;
 }
-
 .composer-tool,
 .agent-scope,
-.image-settings-trigger,
-.image-queue-badge,
 .composer-footer-controls .mode-picker,
 .composer-footer-controls .permission-picker,
 .composer-footer-controls .thinking-picker,
@@ -691,48 +644,38 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   display: inline-flex;
   align-items: center;
 }
-
 .composer-tools .context-ring {
   width: 26px;
   height: 26px;
   align-self: center;
 }
-
 .composer-footer-controls .mac-select-trigger {
   font-size:11px;
 }
-
 /* App-wide dialogs always cover chat-header popovers; controls inside dialogs stay above the dialog. */
 .settings-modal-backdrop,
-.image-settings-backdrop,
 .about-modal-backdrop,
 .token-chart-overlay,
 .agent-approval-backdrop,
 .skill-editor-overlay {
   z-index: 5000 !important;
 }
-
 .settings-modal .mac-select-menu,
-.image-settings-dialog .mac-select-menu,
 .token-chart-modal .mac-select-menu,
 .skill-editor .mac-select-menu {
   z-index: 5100 !important;
 }
-
 /* About panel uses the same neutral charcoal surfaces as the rest of the app. */
 .about-modal dl {
   border-color: rgba(255,255,255,.085) !important;
   background: rgba(255,255,255,.065) !important;
 }
-
 .about-modal dl > div {
   border-bottom-color: rgba(255,255,255,.065) !important;
   background: #1d1d1d !important;
 }
-
 .about-modal dt { color: rgba(255,255,255,.52) !important; }
 .about-modal dd { color: rgba(255,255,255,.86) !important; }
-
 /* Model module: one list for cloud, custom and locally discovered models. */
 .model-list { display:grid; gap:7px; }
 .model-row {
@@ -755,7 +698,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   padding:7px 8px; border:1px solid rgba(255,105,97,.34); border-radius:8px;
   background:rgba(255,105,97,.09); color:#ff8f88; font-size:10px; line-height:1.5;
 }
-
 /* Final input-state guard: interaction never changes geometry or adds a focus halo.
    Monaco owns its own input surface and is intentionally excluded. */
 :where(
@@ -788,7 +730,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   box-shadow: none !important;
   transition: none !important;
 }
-
 .composer,
 .composer:hover,
 .composer:focus,
@@ -808,7 +749,6 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   box-shadow: none !important;
   transition: none !important;
 }
-
 .token-days > button.selected {
   border-width: 1px !important;
   border-color: rgba(255,255,255,.2) !important;

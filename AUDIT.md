@@ -185,7 +185,18 @@
 
 验证：cargo check 0 error；dev 重启存活。渲染层零改动。
 
-## 修复历史汇总（四轮核对累计）
+## 第五轮核对（运行时反馈：死循环 + 思考块占位符，同日）
+
+用户实测两条：① Agent 反复「写同一脚本 → 跑 → 再写」死循环，手动终止重发「直接回答」仍循环，只有开新会话能跳出；② transcript 导出（复制完整转录）里思考块大面积退化为「（前轮思考已省略）」。根因四条：
+
+1. **会话账本四件套移植未接线**（死循环主因）：`take_conversation_ledger`/`register_conversation_ledger`/`strip_stale_turn_boundaries`/`close_dangling_tool_turn` 全部移植但零调用——build-release.log 的 dead-code 警告即实锤。渲染层 contextMessages 只有 role+content 散文（ChatPanel 过滤 user/assistant），工具调用与结果只存在于单次 run 的内存向量；每次新消息从散文历史重建，模型失去全部工具调用记忆，对着满屏「我打算查 X」的悬空范本从头重新探索。已接线：命中账本就地刷新首条 system、清理旧 boundary、补悬空 tool 回合收尾，尾部追加本轮任务；每轮请求前回写账本；用户停止与收尾答案同样回写（渲染层展示了，账本不能缺）。
+2. **update_tasks 幽灵工具**：系统提示词各权限档承诺「update_tasks 与其余工具从首轮起全部开放」，`tools_for_permission` 四档却全没有它，模型按提示词调用落到「未知工具」报错。已注册进工具面并补 `run_update_tasks` 分发（校验 → tasks 事件 → 清单摘要）。
+3. **守卫盲区**：逐字签名去重防不住「参数每轮微调」的循环。新增语义化检测：工具名+主目标参数（path/pattern/url/query/command 前缀）计数，同目标连续 3 轮即截断丢弃 + 恢复快照；本地资料索引措辞从「必须先 grep/禁止收窄」降为建议式，不再压过 current_task；恢复快照就地替换不再逐轮堆叠。
+4. **旧思考瘦身反噬**：`strip_old_reasoning` 每轮把旧 assistant 的 reasoning_content 换成「（前轮思考已省略）」占位符，模型上下文里历史回合全是占位符；本地模型模式补全，把它当成「本会话的思考惯例」模仿输出——占位符经 reasoning 事件流写进渲染层 thinking 块、再进账本，逐轮自我强化。前端事件流本永远展示完整思考（块由事件驱动追加，storage 不存 reasoning），瘦身只伤模型上下文不省任何显示。调用点（chat.rs 每轮、llm.rs evict 内）与常量/函数整体移除；窗口压力交给工具结果归档 / 85% 整理 / 滑动窗口。
+
+验证：cargo check 0 error；渲染层零改动。
+
+## 修复历史汇总（五轮核对累计）
 
 | # | 问题 | 修复位置 |
 |---|---|---|
@@ -199,11 +210,15 @@
 | 8 | 工具调用去重/跨轮死循环检测/审批扩展/skill 提醒钉尾缺失 | agent.rs ~308、~350-356、~389-433、~452-491；tools.rs ~698-794 |
 | 9 | system 消息未归并（中途 system 被 llama.cpp 模板丢弃） | llm.rs ~86-121、~147-152 |
 | 10 | 上下文环与 token 计数不显示：无 context 事件、usage 字段不全、无上下文整理/滑动窗口 | llm.rs（估算/账本/追踪器/压缩全套）、chat.rs、agent.rs |
+| 11 | 会话账本四件套移植未接线：每次新消息从散文历史重建，模型失去工具调用记忆，停止重发后从头重新探索（死循环主因） | agent.rs（take/register/strip/close 全套接线 + 停止/收尾答案回写账本） |
+| 12 | update_tasks 幽灵工具：提示词各档承诺、tools 数组缺席，调用落到「未知工具」 | agent.rs（工具面注册 + run_update_tasks 分发） |
+| 13 | 逐字签名守卫防不住参数微调循环；资料索引每轮压过 current_task | agent.rs（probe_streaks 同工具同目标 3 轮截断、索引措辞降权、恢复快照去重堆叠） |
+| 14 | 旧思考瘦身每轮打洞 reasoning_content：占位符被本地模型当范本模仿输出、逐轮自我强化，transcript 思考块退化为「（前轮思考已省略）」 | chat.rs、llm.rs（调用点与常量/函数整体移除；渲染层事件流本永远完整） |
 
 ## 验证记录
 
-- `cargo check`：0 error（仅既有 unused 警告）——第三/四轮修复后复验通过
-- exe 直接运行存活无 panic；dev 会话稳定（node ×4 + lyra-tauri.exe）——第三/四轮修复后重启复验通过
+- `cargo check`：0 error（仅既有 unused 警告）——第三/四/五轮修复后复验通过
+- exe 直接运行存活无 panic；dev 会话稳定（node ×4 + lyra-tauri.exe）——第三/四/五轮修复后重启复验通过
 - 渲染层零改动，无需 typecheck
 
 ## 已知有意差异（非缺陷）

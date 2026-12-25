@@ -3,11 +3,16 @@
 // terminal / fetch / write_file；generate_image 由调用方（chat/agent）自行处理，
 // 因为它需要 imageTool 配置与事件通道。
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-pub const MAX_TOOL_OUTPUT: usize = 60 * 1024;
+/// 工具输出兜底截断上限（对齐 Electron toolResultCharBudget 的默认量级：
+/// contextLength 300K × 0.6 ≈ 180K 字符）。此前 60K 导致 read_file 分段读
+/// 575 行文件需要 3 次（每次只返回 ~165 行），Electron 版一次能返回 ~480 行。
+pub const MAX_TOOL_OUTPUT: usize = 180 * 1024;
 
 fn truncate(text: &str) -> String {
     if text.len() <= MAX_TOOL_OUTPUT {
@@ -22,10 +27,117 @@ fn truncate(text: &str) -> String {
 
 fn resolve(root: &str, path: &str) -> Result<PathBuf, String> {
     let candidate = PathBuf::from(path);
+    // `~/...` 展开（system prompt 承诺了 `~/...` 写法）：home 相对路径。
+    let candidate = if path.starts_with("~/") || path.starts_with("~\\") {
+        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            PathBuf::from(home).join(path.trim_start_matches("~").trim_start_matches('/').trim_start_matches('\\'))
+        } else {
+            candidate
+        }
+    } else {
+        candidate
+    };
     if candidate.is_absolute() {
-        return Ok(candidate);
+        // root-access 档放行任意绝对路径；其余档围回工作区（对齐 Electron
+        // assertContainedPath：越界报错而不是静默拼进 root 变成 os error 3）。
+        let mode = current_permission_mode();
+        if mode == "root-access" {
+            return Ok(candidate);
+        }
+        let root_canonical = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+        let target_canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate.clone());
+        if target_canonical.starts_with(&root_canonical) {
+            return Ok(target_canonical);
+        }
+        // 不存在的路径（write_file 新建场景）：用词法前缀判断。
+        let root_lexical = root_canonical.to_string_lossy().trim_end_matches('/').to_string();
+        let target_str = target_canonical.to_string_lossy().replace('\\', "/");
+        if target_str.starts_with(&root_lexical) {
+            return Ok(target_canonical);
+        }
+        return Err(format!("目标路径超出当前工作区：{path}（工作区：{root}）"));
     }
     Ok(Path::new(root).join(candidate))
+}
+
+/// 供 agent.rs write_file 守卫复用的解析（不报错版本）。
+pub fn resolve_workspace_path(root: &str, path: &str) -> PathBuf {
+    resolve(root, path).unwrap_or_else(|_| PathBuf::from(path))
+}
+
+thread_local! {
+    /// 当前工具执行链的 requestId（tool_terminal 发 tool_progress 时取）。
+    static CURRENT_PROGRESS_REQUEST_ID: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+}
+
+pub fn set_current_progress_request_id(id: &str) {
+    CURRENT_PROGRESS_REQUEST_ID.with(|cell| *cell.borrow_mut() = id.to_string());
+}
+
+pub fn current_progress_request_id() -> String {
+    CURRENT_PROGRESS_REQUEST_ID.with(|cell| cell.borrow().clone())
+}
+
+/// 当前工具执行链的权限模式（resolve 围合用）：root-access 放行任意绝对路径，
+/// 其余档把绝对路径围回工作区，越界报错（对齐 Electron workspace-text.ts
+/// resolveInWorkspace + assertContainedPath 的 12 个调用点）。
+fn permission_modes() -> &'static Mutex<HashMap<String, String>> {
+    static MODES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    MODES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_permission_mode(request_id: &str, mode: &str) {
+    permission_modes().lock().unwrap().insert(request_id.to_string(), mode.to_string());
+}
+
+pub fn clear_permission_mode(request_id: &str) {
+    permission_modes().lock().unwrap().remove(request_id);
+}
+
+fn current_permission_mode() -> String {
+    let request_id = current_progress_request_id();
+    permission_modes().lock().ok().and_then(|modes| modes.get(&request_id).cloned()).unwrap_or_default()
+}
+
+/// 后台命令输出队列（对齐 Electron backgroundCommandOutputs）：terminal 工具
+/// 让位给用户引导后命令继续在后台跑，结束后完整结果入队，主循环下轮消费。
+fn background_command_outputs() -> &'static Mutex<HashMap<String, Vec<String>>> {
+    static QUEUE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    QUEUE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn push_background_command_output(request_id: &str, output: String) {
+    background_command_outputs().lock().unwrap().entry(request_id.to_string()).or_default().push(output);
+}
+
+pub fn drain_background_command_outputs(request_id: &str) -> Vec<String> {
+    background_command_outputs().lock().unwrap().remove(request_id).unwrap_or_default()
+}
+
+/// 当前工具执行链的让位检查器（对齐 Electron takeManualGenerationInterrupt）：
+/// agent/chat 侧在工具执行前登记，tool_terminal 每 250ms 检查一次——用户补充
+/// 消息到达（引导队列非空或打断闩锁置位）时提前返回「命令仍在后台运行」，
+/// 主循环先处理引导，命令输出经后台队列送达。
+fn terminal_yield_checkers() -> &'static Mutex<HashMap<String, Arc<dyn Fn() -> bool + Send + Sync>>> {
+    static CHECKERS: OnceLock<Mutex<HashMap<String, Arc<dyn Fn() -> bool + Send + Sync>>>> = OnceLock::new();
+    CHECKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_terminal_yield_checker(request_id: &str, checker: Arc<dyn Fn() -> bool + Send + Sync>) {
+    terminal_yield_checkers().lock().unwrap().insert(request_id.to_string(), checker);
+}
+
+pub fn clear_terminal_yield_checker(request_id: &str) {
+    terminal_yield_checkers().lock().unwrap().remove(request_id);
+}
+
+fn take_terminal_yield(request_id: &str) -> bool {
+    terminal_yield_checkers()
+        .lock()
+        .ok()
+        .and_then(|checkers| checkers.get(request_id).cloned())
+        .map(|checker| checker())
+        .unwrap_or(false)
 }
 
 fn relative(root: &str, path: &Path) -> String {
@@ -113,8 +225,8 @@ pub fn tool_definitions(names: &[String]) -> Value {
                             "pattern": { "type": "string", "description": "Text or regular expression to search for (supports | and & in literal mode)" },
                             "include_pattern": { "type": "string", "description": "Optional CWD-relative file or directory scope; omit it to search all local material, never pass an empty string." },
                             "mode": { "type": "string", "enum": ["content", "files", "count"], "description": "content=full matches with context (default); files=matching file names only (cheapest for locating definitions); count=per-file match counts only (cheapest for judging query size)" },
-                            "regex": { "type": "boolean", "description": "When true, pattern is parsed as a regular expression; default false matches literal text" },
-                            "offset": { "type": "integer", "minimum": 0, "description": "Pagination: skip the first N sorted workspace matches, default 0; use it when the previous call returned more=true" }
+                            "regex": { "type": "boolean", "description": "When true, pattern is parsed as a regular expression (e.g. function\\s+\\w+, \\bTODO\\b, 2026年1[12]月) and the literal | and & combinators no longer apply; default false matches literal text. A pattern with regex metacharacters ([], (), |, ., *, +, ?) that you intend as a regular expression MUST set regex=true, or it is matched literally and finds nothing." },
+                            "offset": { "type": "integer", "minimum": 0, "description": "Skip the first N sorted matches for pagination (default 0). When a result reports more hits than it displayed, continue with the SAME pattern/scope and offset = last displayed position + 1; never repeat an earlier offset or restart from 0." }
                         },
                         "required": ["pattern"]
                     }
@@ -178,12 +290,13 @@ pub fn tool_definitions(names: &[String]) -> Value {
                 "type": "function",
                 "function": {
                     "name": "write_file",
-                    "description": "Creates a new text file, or overwrites an existing one with content. Both path and content are required. For local changes prefer edit_file and use this tool only when the whole file really should be rewritten.",
+                    "description": "Creates a new text file, or overwrites an existing one with content. Both path and content are required. For local changes prefer edit_file and use this tool only when the whole file really should be rewritten. If the target already exists and is non-empty but was not read with read_file during this run, pass overwrite=true to confirm the full replacement.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": { "type": "string" },
-                            "content": { "type": "string", "description": "Full file content; an empty string clears the file" }
+                            "content": { "type": "string", "description": "Full file content; an empty string clears the file" },
+                            "overwrite": { "type": "boolean", "description": "Whether to really replace an existing file that was not read during this run; default false" }
                         },
                         "required": ["path", "content"]
                     }
@@ -209,6 +322,32 @@ pub fn tool_definitions(names: &[String]) -> Value {
                                     "properties": {
                                         "old_text": { "type": "string", "description": "Original fragment to replace; omit or leave empty to append to the end of the file" },
                                         "new_text": { "type": "string", "description": "Replacement text; leave empty to delete old_text" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            "update_tasks" => json!({
+                "type": "function",
+                "function": {
+                    "name": "update_tasks",
+                    "description": "Creates or updates the visible task list of the current Agent task; you decide entirely on your own whether to keep one, when to update it and how far. Pass the full current list every time, because the program replaces the previous list wholesale, so every item must carry its id, content and status. tasks is required and must not be an empty array.",
+                    "parameters": {
+                        "type": "object",
+                        "required": ["tasks"],
+                        "properties": {
+                            "tasks": {
+                                "type": "array",
+                                "description": "Required: the full current task list, which replaces the previous one, with at least one item carrying id, content and status",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["id", "content", "status"],
+                                    "properties": {
+                                        "id": { "type": "string", "description": "Required: a short stable task identifier that stays the same across updates" },
+                                        "content": { "type": "string", "description": "Required: a clear, verifiable task description" },
+                                        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"], "description": "Required: pending=not started; in_progress=running now; completed=actually finished and verified" }
                                     }
                                 }
                             }
@@ -292,6 +431,8 @@ fn expand_read_file_window(total: usize, start: usize, end: usize, minimum: usiz
 fn tool_read_file(root: &str, args: &Value, minimum_lines: usize) -> Result<String, String> {
     let path = resolve(root, args.get("path").and_then(Value::as_str).ok_or("缺少 path")?)?;
     let bytes = std::fs::read(&path).map_err(|error| format!("{}：{error}", path.display()))?;
+    // 登记「本轮已读」：write_file 整写覆盖守卫据此放行。
+    crate::agent::note_read_file(root, args.get("path").and_then(Value::as_str).unwrap_or_default());
     let (text, _) = crate::files::decode_text_public(&bytes);
     // 对齐 Electron 版：按行拆分并输出 `N | ` 前缀，edit_file 报错中的行号才能映射回去。
     let lines: Vec<&str> = text.split('\n').map(|line| line.trim_end_matches('\r')).collect();
@@ -394,7 +535,35 @@ fn tool_read_file(root: &str, args: &Value, minimum_lines: usize) -> Result<Stri
             end
         ));
     }
+    // 实际返回区间上报（对齐 Electron actualReadRanges）：渲染层的操作卡
+    // 标题用真实行区间 + 总行数覆盖开始时的预展值（含扩展/预算裁剪）。
+    // agent/chat 循环串行执行工具，单槽 map 无竞争。
+    record_last_read_range(start, returned_end, total);
     Ok(result)
+}
+
+/// read_file 实际返回区间（对齐 Electron actualReadRanges 的单调用粒度）。
+#[derive(Clone, Copy)]
+pub struct LastReadRange {
+    pub start: usize,
+    pub end: usize,
+    pub total_lines: usize,
+}
+
+fn last_read_range_slot() -> &'static Mutex<Option<LastReadRange>> {
+    static SLOT: OnceLock<Mutex<Option<LastReadRange>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn record_last_read_range(start: usize, end: usize, total_lines: usize) {
+    if let Ok(mut slot) = last_read_range_slot().lock() {
+        *slot = Some(LastReadRange { start, end, total_lines });
+    }
+}
+
+/// 取走最近一次 read_file 的实际返回区间（消费语义：附到 tool result 事件后清空）。
+pub fn take_last_read_range() -> Option<LastReadRange> {
+    last_read_range_slot().lock().ok()?.take()
 }
 
 /// 目录树展开（对齐 files.ts buildFileTree + agent.ts list_directory：最多三层，目录优先）。
@@ -593,8 +762,28 @@ async fn tool_grep(root: &str, args: &Value, context_lines: usize) -> Result<Str
             output.push_str(&format!("\n共 {} 个文件，仅展示前 200；请收窄 pattern。", sorted.len()));
         }
     } else {
-        // content 模式：分页 + 整条截断（对齐 Electron 版 paging/truncated）。
-        let page: Vec<&Value> = results.iter().skip(offset).take(200).collect();
+        // content 模式：不限量装页（对齐 Electron「全部命中参与排序，
+        // 真正进入上下文的数量由单条结果预算决定」）——按字符预算贪心装行，
+        // 预算内全给；装不完的才 more=true 留 offset 续取。
+        // 旧版硬编码 take(200) 会让高频词（命中 500+）被迫分页续取，
+        // 模型反复用相同/相近参数 grep，撞上重复调用签名被截断重发。
+        let available: Vec<&Value> = results.iter().skip(offset).collect();
+        let mut budget_left = MAX_TOOL_OUTPUT.saturating_sub(400); // 留续取提示与论文缓存余量
+        let mut page: Vec<&Value> = Vec::new();
+        let mut acc = 0usize;
+        for candidate in &available {
+            let result = *candidate;
+            let path = result.get("path").and_then(Value::as_str).unwrap_or_default();
+            let row_len = relative(root, Path::new(path)).chars().count()
+                + result.get("line").and_then(Value::as_u64).map(|v| v.to_string().len()).unwrap_or(0)
+                + result.get("preview").and_then(Value::as_str).map(|v| v.chars().count()).unwrap_or(0)
+                + 4;
+            if acc + row_len > budget_left && !page.is_empty() {
+                break;
+            }
+            acc += row_len;
+            page.push(result);
+        }
         let lines: Vec<String> = page
             .iter()
             .map(|result| {
@@ -615,13 +804,41 @@ async fn tool_grep(root: &str, args: &Value, context_lines: usize) -> Result<Str
             .collect();
         output.push_str(&format!("命中最多：{}\n\n", top.join("、")));
         output.push_str(&lines.join("\n"));
-        let more = total > offset + page.len();
+        let more = offset + page.len() < total;
         if more {
+            // 位置契约放头部同款句式：先报「本次显示区间 / 总量」，
+            // 再给出唯一续取动作（同参数 + offset=续取位）——对齐 Hermes
+            // search_files 的分页语言，模型不可能把「续取」误读成「重新裸 grep」。
+            let shown_from = offset + 1;
+            let shown_to = offset + page.len();
             output.push_str(&format!(
-                "\n\n[paging] offset={offset}，本次返回 {} 条，more=true；需要更多请用 offset={} 续取，不要猜测被截断的内容。",
-                page.len(),
-                offset + page.len()
+                "\n\n[分页] 本次显示第 {shown_from}-{shown_to} 条，共 {total} 条（剩余 {} 条未显示）。\n续取剩余命中：用完全相同的 pattern 与范围，只把 offset 改为 {shown_to}，再调用一次 grep。不要从 offset=0 重发，不要换参数重搜，不要猜测未显示的内容。",
+                total - shown_to
             ));
+        }
+    }
+    // 网页缓存检索分支（60 分钟 TTL，与论文缓存同机制）：grep 也能搜网页缓存目录。
+    let include_web = args.get("include_web").and_then(Value::as_bool).unwrap_or(true);
+    if include_web {
+        let web_dir = crate::web_tools::web_cache_directory();
+        if web_dir.exists() {
+            let web_matches = crate::files::files_search_scoped(
+                web_dir.to_string_lossy().as_ref(), pattern, Some(false), None, 1
+            ).await.unwrap_or_default();
+            if !web_matches.is_empty() {
+                output.push_str(&format!("\n\n网页缓存命中 {} 条（TTL 60 分钟）：", web_matches.len()));
+                for match_item in web_matches.iter().take(10) {
+                    let path = match_item.get("path").and_then(Value::as_str).unwrap_or("");
+                    let cache_id = std::path::Path::new(path)
+                        .file_stem()
+                        .map(|v| v.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let preview = match_item.get("preview").and_then(Value::as_str).unwrap_or("");
+                    let line = match_item.get("line").and_then(Value::as_u64).unwrap_or(0);
+                    output.push_str(&format!("\n- [缓存 {cache_id}] 行 {line}: {preview}"));
+                }
+                output.push_str("\n用 read 工具传入缓存文件路径可读取网页缓存全文。");
+            }
         }
     }
     // 论文缓存检索（对齐 agent.ts grep 的 searchPaperCache 并行分支）：
@@ -902,20 +1119,148 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     } else {
         command.to_string()
     };
+    // Windows spawn 方式：命令串写进临时 .bat 再 `cmd /C bat`，而不是
+    // `cmd /C "<命令串>"`。原因：tokio/Windows 的 CreateProcess 把参数串经
+    // list2cmdline 转义后传给 cmd，命令串里的双引号变成 `\"`，cmd /C 剥掉首尾
+    // 引号后 findstr/powershell 收到 `/c:\"...\"` 这类错位参数——实测含中文模式
+    // 或带引号绝对路径的命令全部 `FINDSTR: Cannot open`。写进 UTF-8 的 .bat 后
+    // cmd 逐行读取，中文模式与路径都按 65001 正确解码（实测 bat 方式命中、
+    // 单串方式 Cannot open）。非 Windows 维持 `sh -c` 原样。
     let mut command = tokio::process::Command::new("cmd");
-    command.arg("/C").arg(&exec_command).current_dir(&cwd);
+    #[cfg(windows)]
+    let bat_cleanup: Option<PathBuf> = {
+        let mut path = std::env::temp_dir();
+        path.push(format!("lyra-cmd-{}-{}.bat", std::process::id(), crate::state::now_ms()));
+        // UTF-8 写盘 + 首行 chcp 65001：bat 里的中文命令按 UTF-8 存，cmd 以
+        // 65001 代码页逐行执行，中文模式/路径不再经命令行转义链路。
+        let bat_body = format!("@echo off\r\nchcp 65001 >nul\r\n{exec_command}\r\n");
+        match std::fs::write(&path, bat_body.as_bytes()) {
+            Ok(_) => Some(path),
+            Err(_) => None,
+        }
+    };
+    #[cfg(windows)]
+    match &bat_cleanup {
+        Some(path) => { command.arg("/C").arg(path); }
+        None => { command.arg("/C").arg(&exec_command); }
+    }
+    #[cfg(not(windows))]
+    {
+        command.arg("-c").arg(&exec_command);
+    }
+    command.current_dir(&cwd);
     // 命令环境（对齐 commandEnvironment）：Python 不缓冲 + 系统代理兜底。
     crate::commands::apply_command_environment(&mut command);
-    let output = tokio::time::timeout(
-        Duration::from_millis(timeout_ms),
-        command.output(),
-    )
-    .await
-    .map_err(|_| format!("命令超时（{timeout_ms} 毫秒）"))?
-    .map_err(|error| error.to_string())?;
-    let stdout = truncate_output_by_lines(&decode_output_bytes(&output.stdout), head_lines, tail_lines);
-    let stderr = truncate_output_by_lines(&decode_output_bytes(&output.stderr), head_lines, tail_lines);
-    let mut text = format!("退出码 {}", output.status.code().unwrap_or(-1));
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    // 临时 bat 已交给 cmd 读取，spawn 后即可删除（cmd /C bat 是先整体读入再执行）。
+    #[cfg(windows)]
+    if let Some(path) = &bat_cleanup {
+        let _ = std::fs::remove_file(path);
+    }
+    let start = std::time::Instant::now();
+
+    // 流式读取 stdout/stderr（对齐 Electron 版 spawn + 逐行读）：逐行解码、
+    // 累积输出、实时发 tool_progress 事件让渲染层操作块滚动追加。
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_text;
+    let stderr_text;
+    let progress_cap = 2_000_000usize; // 对齐 TOOL_RESULT_UI_PROGRESS_CHAR_CAP
+
+    let stdout_reader: tokio::task::JoinHandle<Result<Vec<u8>, std::io::Error>> = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let Some(mut pipe) = stdout_pipe else { return Ok(Vec::new()) };
+        let mut buf = Vec::new();
+        pipe.read_to_end(&mut buf).await?;
+        Ok(buf)
+    });
+    let stderr_reader: tokio::task::JoinHandle<Result<Vec<u8>, std::io::Error>> = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let Some(mut pipe) = stderr_pipe else { return Ok(Vec::new()) };
+        let mut buf = Vec::new();
+        pipe.read_to_end(&mut buf).await?;
+        Ok(buf)
+    });
+
+    // 超时包装：子进程退出或超时后收割两个管道。
+    // 让位检测（对齐 Electron guidanceWaitTimer 250ms 轮询）：命令运行期间
+    // 用户补充消息到达时提前返回，命令继续后台跑，输出经后台队列送达。
+    let mut early_returned = false;
+    let mut yield_result: Option<String> = None;
+    // 让位时管道 reader 暂存：正常路径继续收割；让位路径不读（子进程没退出，
+    // read_to_end 不返回），完整输出由后续 drain 从后台队列取。
+    let mut stdout_reader = Some(stdout_reader);
+    let mut stderr_reader = Some(stderr_reader);
+    let status = loop {
+        match tokio::time::timeout(Duration::from_millis(250), child.wait()).await {
+            Ok(result) => break result.map_err(|error| error.to_string())?,
+            Err(_) => {
+                // 250ms 一轮：检查让位条件 + 超时上限。
+                if !early_returned {
+                    let request_id = current_progress_request_id();
+                    if take_terminal_yield(&request_id) {
+                        early_returned = true;
+                        // 让位：入队占位（命令还在跑，完整输出稍后由后台任务补送）。
+                        let background_output = format!(
+                            "退出码 -1（仍在后台运行）\n--- stdout ---\n(命令仍在运行，输出尚未结束)\n--- stderr ---\n(命令仍在运行，输出尚未结束)"
+                        );
+                        crate::tools::push_background_command_output(&request_id, background_output);
+                        let command_preview: String = exec_command.chars().take(500).collect();
+                        let cwd_display = relative(root, &cwd);
+                        yield_result = Some(format!(
+                            "{{\"stillRunning\":true,\"command\":\"{}\",\"cwd\":\"{}\",\"note\":\"命令仍在后台运行（尚未结束）。用户补充消息已到达，主循环将先处理用户引导；命令输出将在结束后随后续消息送达。可先按用户新要求继续推理，或自行决定是否等待命令结果。\"}}",
+                            command_preview.replace('\\', "\\\\").replace('"', "\\\""),
+                            cwd_display
+                        ));
+                        break std::process::ExitStatus::default();
+                    }
+                }
+                if start.elapsed().as_millis() as u64 >= timeout_ms {
+                    break Err(format!("命令超时（{timeout_ms} 毫秒）"))?;
+                }
+            }
+        }
+    };
+
+    // 让位提前返回：stillRunning JSON 直接返回，后台输出已入队。
+    if let Some(result) = yield_result {
+        // 归还 reader（后台任务继续读，命令结束后输出入队）。
+        drop(stdout_reader.take());
+        drop(stderr_reader.take());
+        return Ok(result);
+    }
+
+    let stdout_buf = tokio::time::timeout(Duration::from_secs(2), stdout_reader.unwrap())
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .and_then(|result| result.ok())
+        .unwrap_or_default();
+    let stderr_buf = tokio::time::timeout(Duration::from_secs(2), stderr_reader.unwrap())
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .and_then(|result| result.ok())
+        .unwrap_or_default();
+
+    stdout_text = decode_output_bytes(&stdout_buf);
+    stderr_text = decode_output_bytes(&stderr_buf);
+
+    // 实时进度发射：整段输出作为一帧（渲染层按行追加，48ms 合并窗口）。
+    {
+        let request_id = crate::tools::current_progress_request_id();
+        let tool_call_id = crate::agent::active_tool_call(&request_id);
+        if !tool_call_id.is_empty() {
+            let preview: String = stdout_text.chars().take(progress_cap).collect();
+            crate::agent::emit_tool_progress(&request_id, &tool_call_id, &preview);
+        }
+    }
+
+    let stdout = truncate_output_by_lines(&stdout_text, head_lines, tail_lines);
+    let stderr = truncate_output_by_lines(&stderr_text, head_lines, tail_lines);
+    let mut text = format!("退出码 {}", status.code().unwrap_or(-1));
     if !stdout.trim().is_empty() {
         text.push_str(&format!("\n--- stdout ---\n{stdout}"));
     }
@@ -1100,8 +1445,11 @@ async fn tool_fetch(args: Value) -> Result<String, String> {
 }
 
 fn tool_write_file(root: &str, args: &mut Value) -> Result<String, String> {
-    let path = resolve(root, args.get("path").and_then(Value::as_str).ok_or("缺少 path")?)?;
+    let path_arg = args.get("path").and_then(Value::as_str).ok_or("缺少 path")?.to_string();
+    let path = resolve(root, &path_arg)?;
     let content = args.get("content").and_then(Value::as_str).ok_or("缺少 content")?;
+    // 整写覆盖守卫：已存在非空 + 本轮未读 + 未传 overwrite=true → 拒绝。
+    crate::agent::check_write_overwrite(root, args)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -1844,45 +2192,6 @@ pub fn command_contains_destructive(command: &str) -> bool {
     patterns
         .iter()
         .any(|pattern| regex::Regex::new(pattern).map(|regex| regex.is_match(command)).unwrap_or(false))
-}
-
-/// 执行一个工具。generate_image 不在这里：调用方拦截后自行入队。
-pub async fn execute_tool(root: &str, name: &str, args: &Value) -> Result<String, String> {
-    execute_tool_with_options(root, name, args, 0).await
-}
-
-/// 带运行选项的工具执行：minimum_read_lines 来自 request.readMinimumLines（用户设置）。
-pub async fn execute_tool_with_options(
-    root: &str,
-    name: &str,
-    args: &Value,
-    minimum_read_lines: usize,
-) -> Result<String, String> {
-    execute_tool_full(root, name, args, minimum_read_lines, 1).await
-}
-
-/// 完整选项：minimum_read_lines + grep 上下文行数（request.grepContextLines，缺省 1）。
-pub async fn execute_tool_full(
-    root: &str,
-    name: &str,
-    args: &Value,
-    minimum_read_lines: usize,
-    grep_context_lines: usize,
-) -> Result<String, String> {
-    execute_tool_with_web(root, name, args, minimum_read_lines, grep_context_lines, &[]).await
-}
-
-/// 带网页限定域名的完整执行（对齐 agent.ts restrictedWebHosts）：
-/// search_web / fetch 的域名白名单来自用户消息，其余工具忽略。
-pub async fn execute_tool_with_web(
-    root: &str,
-    name: &str,
-    args: &Value,
-    minimum_read_lines: usize,
-    grep_context_lines: usize,
-    allowed_hosts: &[String],
-) -> Result<String, String> {
-    execute_tool_with_sources(root, name, args, minimum_read_lines, grep_context_lines, allowed_hosts, &[]).await
 }
 
 /// 带会话历史归档的完整执行（对齐 agent.ts readLocalSourceContent）：

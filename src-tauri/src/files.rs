@@ -403,6 +403,40 @@ fn ripgrep_path() -> Option<PathBuf> {
     if dev_candidate.exists() {
         return Some(dev_candidate);
     }
+    // 平台包子目录回退（@vscode/ripgrep-win32-x64 等）。
+    let node_modules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../node_modules");
+    if let Ok(entries) = std::fs::read_dir(&node_modules) {
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("@vscode") || name.contains("ripgrep") {
+                let candidate = node_modules
+                    .join(&name)
+                    .join("bin")
+                    .join(if cfg!(windows) { "rg.exe" } else { "rg" });
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+            // @vscode/ripgrep-win32-x64 这种在 @vscode scope 下。
+            if name == "@vscode" {
+                let scope = node_modules.join("@vscode");
+                if let Ok(scope_entries) = std::fs::read_dir(&scope) {
+                    for scope_entry in scope_entries.filter_map(|entry| entry.ok()) {
+                        let scope_name = scope_entry.file_name().to_string_lossy().to_string();
+                        if scope_name.contains("ripgrep") {
+                            let candidate = scope
+                                .join(&scope_name)
+                                .join("bin")
+                                .join(if cfg!(windows) { "rg.exe" } else { "rg" });
+                            if candidate.exists() {
+                                return Some(candidate);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     None
 }
 
@@ -453,15 +487,32 @@ async fn search_with_ripgrep(
         // 对齐 Electron 版 grepContextLines：每条命中上下各 N 行。
         command.arg(format!("-C{context_lines}"));
     }
+    // 搜索目标（rg 的 path 位置参数）先解析出来，最后统一追加在 pattern 之后
+    // ——rg 的位置参数规则是「第一个非选项 = pattern，其余 = path」，所以
+    // target 必须排在 pattern 后面，否则 regex 模式下目录被误当 pattern 解析
+    // （实测 regex 模式 target 在前 → `regex parse error: invalid hexadecimal digit`）。
+    let mut target_args: Vec<std::ffi::OsString> = Vec::new();
     if let Some(pattern) = include_pattern.map(str::trim).filter(|value| !value.is_empty()) {
-        // 目录作用域直接作为 rg 的搜索路径；文件/通配符走 --glob。
-        let candidate = root.join(pattern);
-        if candidate.is_dir() {
-            command.arg(".").arg(candidate);
+        // 绝对路径（include_web 分支的网页缓存目录等）：直接作为 rg 搜索目标，
+        // 不拼 root。相对路径：目录直接作 rg 路径，文件/通配符走 --glob。
+        let direct = Path::new(pattern);
+        if direct.is_absolute() {
+            if direct.is_dir() || direct.is_file() {
+                target_args.push(direct.as_os_str().to_os_string());
+            } else {
+                command.arg(format!("--glob={pattern}"));
+            }
         } else {
-            command.arg(format!("--glob={pattern}"));
+            let candidate = root.join(pattern);
+            if candidate.is_dir() {
+                target_args.push(".".into());
+                target_args.push(candidate.into_os_string());
+            } else {
+                command.arg(format!("--glob={pattern}"));
+            }
         }
     }
+    // pattern 在前、target 在后。
     if !regex_mode {
         // 字面模式：-F 固定串；a | b / a & b 组合器拆成多次检索后合并。
         let patterns: Vec<String> = if query.contains('|') || query.contains('&') {
@@ -478,15 +529,15 @@ async fn search_with_ripgrep(
             command.arg("-e").arg(pattern);
         }
     } else {
-        command.arg(query);
+        command.arg("-e").arg(query);
     }
-    // 未指定目录作用域时才补 "."（目录分支已在上面传过路径）。
-    let has_scope_path = include_pattern
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_some_and(|pattern| root.join(pattern).is_dir());
-    if !has_scope_path {
+    // 追加搜索目标；没有任何显式 target 时兜底搜 "."。
+    if target_args.is_empty() {
         command.arg(".");
+    } else {
+        for target in &target_args {
+            command.arg(target);
+        }
     }
     let output = command
         .current_dir(root)

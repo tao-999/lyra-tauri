@@ -9,10 +9,8 @@ import type {
   AppSection,
   ChatMessage,
   ComfyWorkflow,
-  ConversationMode,
   FileNode,
   FileEncoding,
-  ImageGenerationEvent,
   ModelConfig,
   ModelSamplingParams,
   PersistedConversation,
@@ -217,15 +215,9 @@ export type AgentCheckpoint = {
 type PendingRequest = {
   conversationId: string
   assistantId: string
-  kind: 'chat' | 'agent' | 'image'
+  kind: 'agent' | 'image'
   model: string
   provider: ModelConfig['provider']
-}
-
-/** 一条图片消息拆成多张时的逐张生命周期，供队列面板展开子行。 */
-export type ImageBatchState = {
-  total: number
-  states: Array<'waiting' | 'running' | 'done' | 'failed'>
 }
 
 type AppStore = {
@@ -263,7 +255,6 @@ type AppStore = {
   conversations: PersistedConversation[]
   activeConversationId: string
   pending: Record<string, PendingRequest>
-  imageBatches: Record<string, ImageBatchState>
   setSection: (section: AppSection) => void
   setSettingsOpen: (open: boolean) => void
   setWorkspace: (root: string, tree: FileNode[]) => void
@@ -309,7 +300,6 @@ type AppStore = {
   setSelectedComfyWorkflowId: (id: string) => void
   updateComfyWorkflow: (id: string, patch: Partial<ComfyWorkflow>) => void
   createConversation: () => string
-  setConversationMode: (id: string, mode: ConversationMode) => void
   setConversationSkillIds: (id: string, skillIds: string[]) => void
   setConversationThinkingMode: (id: string, modelKey: string, mode: ThinkingMode) => void
   setConversationReasoningEffort: (id: string, effort: ReasoningEffort) => void
@@ -324,11 +314,6 @@ type AppStore = {
   ) => void
   registerPending: (requestId: string, value: PendingRequest) => void
   clearPending: (requestId: string) => void
-  trackImageBatch: (
-    requestId: string,
-    event: Pick<ImageGenerationEvent, 'imageTotal' | 'imageIndex' | 'imageState'>
-  ) => void
-  clearImageBatch: (requestId: string) => void
   settleInterruptedConversations: () => void
 }
 
@@ -650,7 +635,6 @@ export const useAppStore = create<AppStore>()(
       conversations: [initialConversation],
       activeConversationId: initialConversation.id,
       pending: {},
-      imageBatches: {},
       setSection: (activeSection) => set({ activeSection }),
       setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
       setWorkspace: (root, tree) =>
@@ -1027,14 +1011,6 @@ export const useAppStore = create<AppStore>()(
         }))
         return id
       },
-      setConversationMode: (id, mode) =>
-        set((state) => ({
-          conversations: state.conversations.map((conversation) =>
-            conversation.id === id
-              ? { ...conversation, mode, updatedAt: Date.now() }
-              : conversation
-          )
-        })),
       setConversationSkillIds: (id, skillIds) =>
         set((state) => ({
           conversations: state.conversations.map((conversation) =>
@@ -1162,33 +1138,6 @@ export const useAppStore = create<AppStore>()(
           const pending = { ...state.pending }
           delete pending[requestId]
           return { pending }
-        }),
-      trackImageBatch: (requestId, event) => {
-        const total = event.imageTotal
-        if (!total || total < 1) return
-        set((state) => {
-          const existing = state.imageBatches[requestId]
-          const states =
-            existing && existing.total === total
-              ? [...existing.states]
-              : Array.from(
-                  { length: total },
-                  (): ImageBatchState['states'][number] => 'waiting'
-                )
-          const index = event.imageIndex
-          if (index != null && index >= 0 && index < total) {
-            const current = states[index]
-            states[index] = event.imageState ?? (current === 'waiting' ? 'running' : current)
-          }
-          return { imageBatches: { ...state.imageBatches, [requestId]: { total, states } } }
-        })
-      },
-      clearImageBatch: (requestId) =>
-        set((state) => {
-          if (!state.imageBatches[requestId]) return state
-          const imageBatches = { ...state.imageBatches }
-          delete imageBatches[requestId]
-          return { imageBatches }
         }),
       settleInterruptedConversations: () =>
         set((state) => ({

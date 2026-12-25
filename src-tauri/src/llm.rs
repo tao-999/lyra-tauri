@@ -14,6 +14,12 @@ pub struct StreamResult {
     pub reasoning: String,
     pub tool_calls: Vec<Value>,
     pub usage: Option<Value>,
+    /// 工具调用 arguments JSON 解析失败时的错误描述（对齐 Electron toolCallParseError）：
+    /// chat/agent 循环据此挂「运行时纠正」消息。
+    pub parse_error: Option<String>,
+    /// 流式期间服务端实测占用（live prompt+generated）达到压缩阈值（≥85%）：
+    /// 生成已被就地打断，agent 循环必须先执行压缩再原地重发本轮。
+    pub compaction_required: bool,
 }
 
 fn text_field(value: &Value) -> Option<String> {
@@ -22,6 +28,12 @@ fn text_field(value: &Value) -> Option<String> {
 
 /// 按字符估算 Token 量（对齐 Electron 版 estimateTextTokens）：ASCII ÷4 + 非 ASCII ×1，向上取整。
 pub fn estimate_text_tokens(value: &str) -> u64 {
+    // 校准至本服务端（Basalt/Qwen tokenizer）实测比率（2026-12-25 探针）：
+    //   中文 16000 字符 → 11999 tokens = 0.75 tok/字符（旧系数按 1.0 计，高估 33%）；
+    //   英文 27250 字符 → 5999 tokens = 0.22 tok/字符（1/4=0.25，略保守可接受）。
+    // 高估的实害：①计数条/上下文环 prefill 第一帧虚高（随后被服务端实测替换而回落，
+    // 看起来像"环涨上去又掉下来"）；②请求前瘦身阈值按估算判 85%，中文内容在真实
+    // 占用仅 ~65% 时就误触发归档。
     let mut ascii = 0u64;
     let mut other = 0u64;
     for character in value.chars() {
@@ -31,25 +43,7 @@ pub fn estimate_text_tokens(value: &str) -> u64 {
             other += 1;
         }
     }
-    ((ascii as f64 / 4.0) + other as f64).ceil() as u64
-}
-
-/// 估算待发送消息集的 Token 量（对齐 estimateMessagesContextTokens）：正文 + tool_calls 序列化。
-pub fn estimate_messages_context_tokens(messages: &[Value]) -> u64 {
-    let mut total = 0u64;
-    for message in messages {
-        if let Some(content) = message.get("content").and_then(Value::as_str) {
-            total += estimate_text_tokens(content);
-        }
-        if let Some(calls) = message
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .filter(|items| !items.is_empty())
-        {
-            total += estimate_text_tokens(&serde_json::to_string(calls).unwrap_or_default());
-        }
-    }
-    total
+    ((ascii as f64 / 4.0) + other as f64 * 0.75).ceil() as u64
 }
 
 fn max_defined(left: Option<f64>, right: Option<f64>) -> Option<f64> {
@@ -115,6 +109,106 @@ fn merge_timings_payload(previous: Option<&Value>, incoming: &Value) -> Value {
         }
     }
     result
+}
+
+/// 跨请求会话级前缀缓存基线：同一会话上一轮流尾实测的 (prompt, cached)，落盘
+/// 到 state/ledgers/cache.json。新会话首轮流尾实测到达前没有本轮服务端数据，
+/// 流式期间用上一轮基线驱动计数条（输入/缓存命中），保证显示的是服务端实测口径
+/// 而不是本地估算。
+/// 服务端 live 状态快照（轮询 {base_url}/metrics 的 live 对象）。prefill 阶段
+/// prompt_tokens 即服务端精确值；generated/tok_s 实时解码进度。流式限频块据此
+/// 上报计数条（对齐 Basalt web topbar 的实时数据）。
+#[derive(Default)]
+pub struct LiveSlot {
+    pub state: String,
+    pub prompt_tokens: u64,
+    pub generated: u64,
+    pub tok_s: f64,
+    pub prefill_tok_s: f64,
+    /// /slots 的 prefill_done：prefill 阶段已读 token 数（进度 = prefill_done / prompt_tokens）。
+    pub prefill_done: u64,
+    /// /slots 的 reused：前缀命中 token 数（实时缓存命中）。
+    pub reused: u64,
+    /// /metrics.live 的 phase：reading the prompt / thinking / …（区分 prefill 与生成）。
+    pub phase: String,
+}
+
+#[derive(Default)]
+pub struct ServerCacheBaseline {
+    prompt: u64,
+    cached: u64,
+    /// 上一轮服务端 reused（前缀命中数）：本轮 prefill 阶段的缓存命中用它
+    /// （前缀逐字节延续，上一轮 reused 就是本轮 prefill 完成的命中数）。
+    reused: u64,
+    /// 基线所属会话（避免串会话）。
+    conversation: String,
+}
+
+static SERVER_CACHE_BASELINE: OnceLock<Mutex<Option<ServerCacheBaseline>>> = OnceLock::new();
+
+fn server_cache_baseline() -> &'static Mutex<Option<ServerCacheBaseline>> {
+    SERVER_CACHE_BASELINE.get_or_init(|| Mutex::new(None))
+}
+
+fn server_cache_baseline_path() -> Option<std::path::PathBuf> {
+    LEDGER_DIR.get().map(|dir| dir.join("cache.json"))
+}
+
+/// 加载基线（内存优先，回退磁盘）；会话不匹配时返回 None（首轮无基线可用）。
+pub fn server_cache_baseline_for(conversation_id: &str) -> Option<(u64, u64, u64)> {
+    {
+        let guard = server_cache_baseline().lock().unwrap();
+        if let Some(baseline) = guard.as_ref() {
+            if baseline.conversation == conversation_id {
+                return Some((baseline.prompt, baseline.cached, baseline.reused));
+            }
+        }
+    }
+    let text = std::fs::read_to_string(server_cache_baseline_path()?).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if value.get("conversation").and_then(Value::as_str) != Some(conversation_id) {
+        return None;
+    }
+    let prompt = value.get("promptTokens").and_then(Value::as_u64)?;
+    let cached = value.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+    let reused = value.get("reused").and_then(Value::as_u64).unwrap_or(0);
+    let mut guard = server_cache_baseline().lock().unwrap();
+    *guard = Some(ServerCacheBaseline { prompt, cached, reused, conversation: conversation_id.to_string() });
+    Some((prompt, cached, reused))
+}
+
+/// 流尾实测 usage 到达时刷新基线（内存 + 磁盘）。只接受非估算、prompt>0 的实测值。
+pub fn note_server_cache_baseline(conversation_id: &str, usage: &Value, reused: u64) {
+    if usage.get("estimated").and_then(Value::as_bool).unwrap_or(false) {
+        return;
+    }
+    let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+    if prompt == 0 {
+        return;
+    }
+    let cached = usage.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+    {
+        let mut guard = server_cache_baseline().lock().unwrap();
+        *guard = Some(ServerCacheBaseline {
+            prompt,
+            cached,
+            reused,
+            conversation: conversation_id.to_string(),
+        });
+    }
+    let Some(path) = server_cache_baseline_path() else { return };
+    let payload = json!({
+        "conversation": conversation_id,
+        "promptTokens": prompt,
+        "cachedPromptTokens": cached,
+        "reused": reused,
+    });
+    if let Ok(text) = serde_json::to_string(&payload) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 /// 把 OpenAI usage/timings 载荷转成 TokenUsage（对齐 tokenUsageFromOpenAiPayload + model-usage.ts）。
@@ -603,13 +697,18 @@ pub fn evict_stale_tool_results(messages: &mut Vec<Value>, keep_recent_rounds: u
         let Some(calls) = message.get("tool_calls").and_then(Value::as_array) else { continue };
         for call in calls {
             let id = call.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            // Tauri 扁平格式 {"id","name","arguments"}；兼容 OpenAI 嵌套 {"function":{...}}。
             let name = call
-                .get("function")
-                .and_then(|f| f.get("name"))
+                .get("name")
                 .and_then(Value::as_str)
+                .or_else(|| call.get("function").and_then(|f| f.get("name")).and_then(Value::as_str))
                 .unwrap_or("tool")
                 .to_string();
-            let args = call.get("function").and_then(|f| f.get("arguments")).cloned().unwrap_or(json!({}));
+            let args = call
+                .get("arguments")
+                .or_else(|| call.get("function").and_then(|f| f.get("arguments")))
+                .cloned()
+                .unwrap_or(json!({}));
             call_index.insert(id, (name, tool_call_brief(&args)));
         }
     }
@@ -642,9 +741,9 @@ pub fn evict_stale_tool_results(messages: &mut Vec<Value>, keep_recent_rounds: u
             .unwrap_or_else(|| ("tool".to_string(), String::new()));
         let placeholder = if matches!(name.as_str(), "fetch" | "search_web") {
             let excerpt: String = content.trim().chars().take(300).collect();
-            format!("[已归档] {name} {brief}\n结论摘录：{excerpt}\n……（全文已归档；必要时重新调用对应工具获取。）")
+            format!("[已归档] {name} {brief}\n结论摘录：{excerpt}\n……（全文已归档；仅当收尾结论确实依赖该结果时才重新调用对应工具。）")
         } else {
-            format!("[已归档] {name} {brief}\n全文已归档；需要时重新调用对应工具获取。")
+            format!("[已归档] {name} {brief}\n全文已归档，结论以现有上下文为准；仅当收尾结论确实依赖该结果时才重新调用对应工具。")
         };
         if let Some(object) = messages[index].as_object_mut() {
             object.insert("content".into(), json!(placeholder));
@@ -654,10 +753,14 @@ pub fn evict_stale_tool_results(messages: &mut Vec<Value>, keep_recent_rounds: u
     evicted
 }
 
-/// 请求前上下文瘦身统一入口：同会话窗口缩小的「缩窗切换」或估算超 70% 时，
+/// 请求前上下文瘦身统一入口：同会话窗口缩小的「缩窗切换」或真实占用超 85% 时，
 /// 把老轮次工具结果换成归档占位符——问答正文、任务快照、最新思考全保留。
 /// 换芯会打断中段前缀缓存（一次 miss），所以只在阈值/切换时批量做，平时不动。
-pub fn evict_context_before_request(messages: &mut Vec<Value>, model: &Value, conversation_key: &str) -> usize {
+///
+/// real_used：服务端真实 prompt+completion（非估算）。有则用真实值判 85% 阈值
+/// （与 should_compact_context 同源）——中文按 1 token/字估算虚高约 1.5 倍，
+/// 纯估算会让阈值在真实 ~57% 就误触发；无真实值（首轮/估算轮）时用估算兜底。
+pub fn evict_context_before_request(messages: &mut Vec<Value>, model: &Value, conversation_key: &str, real_used: Option<u64>) -> usize {
     let limit = model_limit_tokens(model);
     if limit == 0 {
         return 0;
@@ -672,12 +775,20 @@ pub fn evict_context_before_request(messages: &mut Vec<Value>, model: &Value, co
         }
         marks.insert(conversation_key.to_string(), limit);
     }
-    let estimated = estimate_messages_context_tokens(messages);
-    if !shrunk && estimated <= limit / 100 * 70 {
+    let threshold = limit / 100 * 85;
+    let over = match real_used {
+        Some(used) => used > threshold,
+        // 没有实测占用就不动老工具结果：估算曾把中文按 1 tok/字计（实测
+        // 0.75），虚高 33% 导致真实占用 ~65% 就误触发归档。上下文判定只认
+        // 服务端实测；本轮请求发出后 live/usage 会给出精确值。
+        None => false,
+    };
+    if !shrunk && !over {
         return 0;
     }
     // 缩窗切换时 KV 反正全废，多留一轮原文；常规阈值路径留三轮。
-    evict_stale_tool_results(messages, if shrunk { 2 } else { 3 })
+    let evicted = evict_stale_tool_results(messages, if shrunk { 2 } else { 3 });
+    evicted
 }
 
 /// 上下文整理（对齐 compactContextEpoch）：在现有历史尾部追加整理指令，
@@ -707,11 +818,13 @@ pub async fn compact_context_epoch(
         None,
         true,
         Some(target_tokens),
+        "auto",
         stop_flag,
         &mut |_| {},
         &mut |_| {},
         &mut |_| {},
         &mut |_| {},
+        "",
     )
     .await?;
     let summary = result.content.trim().to_string();
@@ -731,7 +844,12 @@ pub async fn compact_context_epoch(
 pub struct ContextTracker {
     ledger: UsageLedger,
     latest: Option<Value>,
+    latest_usage: Option<Value>,
     recorded_request_usage: Option<Value>,
+    /// 任务级（一条用户消息内跨 agent 轮次）已完成轮次的输出 token 累计。
+    /// 计数条是任务口径：输入=当前上下文（随轮次增长），输出也必须跨轮累加，
+    /// 不能每轮 LLM 调用一开始就清 0。
+    round_output_base: u64,
     pub compaction_pending: bool,
 }
 
@@ -746,7 +864,9 @@ impl ContextTracker {
         Self {
             ledger: UsageLedger::default(),
             latest: None,
+            latest_usage: None,
             recorded_request_usage: None,
+            round_output_base: 0,
             compaction_pending: false,
         }
     }
@@ -757,6 +877,13 @@ impl ContextTracker {
     }
 
     pub fn visible_usage(&self) -> Value {
+        // 流式期间优先返回最近一次 usage（含每秒估算，estimated=true）——Basalt 的
+        // usage/timings 只在流尾出现，没有这层缓存的话 prefill 与整个生成期间计数条
+        // 都是空的，结束时才一次性跳出。轮末实测值会覆盖估算值；多轮会话的累计账本
+        // 由 UsageLedger 负责（估算不入账，不会双计）。
+        if let Some(latest) = self.latest_usage.as_ref() {
+            return latest.clone();
+        }
         self.ledger.visible()
     }
 
@@ -783,6 +910,21 @@ impl ContextTracker {
             self.ledger.record(&delta);
             self.recorded_request_usage = Some(usage.clone());
         }
+        // 缓存最近一次 usage（含估算）供 visible_usage 流式期间展示；
+        // 估算只在没有更新实测值时生效（实测值总是后到、覆盖估算）。
+        // 展示口径是任务级：completionTokens/totalTokens 加上已完成轮次的输出
+        // 累计（round_output_base），计数条输出跨轮不清 0；账本记账仍用原值不重复计。
+        let mut display = usage.clone();
+        if self.round_output_base > 0 {
+            let comp = display.get("completionTokens").and_then(Value::as_u64).unwrap_or(0)
+                + self.round_output_base;
+            let prompt = display.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+            display["completionTokens"] = json!(comp);
+            display["totalTokens"] = json!(prompt + comp);
+        }
+        if !estimated || self.latest_usage.as_ref().map(|v| v.get("estimated").and_then(Value::as_bool).unwrap_or(false)).unwrap_or(true) {
+            self.latest_usage = Some(display);
+        }
         let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
         let completion = usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
         self.latest = Some(json!({
@@ -797,6 +939,23 @@ impl ContextTracker {
 
     /// 轮末终值（对齐 completion.contextTokens = prompt + completion）：
     /// 入账最终增量、刷新 contextState、按 85% 阈值置压缩待办。
+    /// 新任务开场基线：上一轮服务端实测的 prompt/cached（cache.json 真实值，
+    /// 跨重启）。计数条/上下文环开局即停留真实值，本轮 live 实测到达后覆盖——
+    /// 上下文计数全程不估算。
+    pub fn seed_measured_baseline(&mut self, prompt: u64, cached: u64) {
+        if prompt == 0 {
+            return;
+        }
+        self.latest_usage = Some(json!({
+            "promptTokens": prompt,
+            "cachedPromptTokens": cached,
+            "completionTokens": 0,
+            "totalTokens": prompt,
+            "estimated": false,
+        }));
+        self.latest = Some(json!({ "usedTokens": prompt, "estimated": false }));
+    }
+
     pub fn finish_round(&mut self, model: &Value, final_usage: Option<&Value>) -> Option<Value> {
         let Some(usage) = final_usage else { return self.latest.as_ref().cloned() };
         if !usage.get("estimated").and_then(Value::as_bool).unwrap_or(false) {
@@ -805,6 +964,8 @@ impl ContextTracker {
                 None => usage.clone(),
             };
             self.ledger.record(&delta);
+            // 任务级输出累计 += 本轮实测输出（下一轮的展示值以此为基线）。
+            self.round_output_base += usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
         }
         let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
         let completion = usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
@@ -842,13 +1003,54 @@ fn conversation_ledger() -> &'static Mutex<HashMap<String, (u64, Vec<Value>)>> {
     LEDGER.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 取出某会话上轮的完整消息数组；不存在时返回 None，调用方回退重建式 prompt。
-pub fn take_conversation_ledger(key: &str) -> Option<Vec<Value>> {
-    conversation_ledger().lock().unwrap().remove(key).map(|(_, messages)| messages)
+// 账本持久化目录（lib.rs setup 初始化）：内存账本随进程重启清零，重启后首条
+// 消息从渲染层散文历史重建数组——<completed_history_input> 包装、无 tool_calls，
+// 从 [1] 起整条分叉，前缀缓存一次跌回 50-60%（实测 98% → 56.6%）。落盘后
+// 账本跨重启延续，前缀逐字节继续，缓存不掉档。
+static LEDGER_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+pub fn init_conversation_ledger_dir(dir: std::path::PathBuf) {
+    std::fs::create_dir_all(&dir).ok();
+    let _ = LEDGER_DIR.set(dir);
 }
 
-/// 把本轮消息数组写回会话账本，后续轮次直接复用；超出上限时淘汰最旧条目。
+fn ledger_file_path(key: &str) -> Option<std::path::PathBuf> {
+    let dir = LEDGER_DIR.get()?;
+    let safe: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    Some(dir.join(format!("{safe}.json")))
+}
+
+fn read_ledger_file(key: &str) -> Option<Vec<Value>> {
+    let text = std::fs::read_to_string(ledger_file_path(key)?).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_ledger_file(key: &str, messages: &[Value]) {
+    let Some(path) = ledger_file_path(key) else { return };
+    let Ok(text) = serde_json::to_string(messages) else { return };
+    // 先写临时文件再改名：崩溃时不会读到半截 JSON。
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, &text).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// 取出某会话上轮的完整消息数组；内存未命中（进程重启/LRU 淘汰）回退磁盘账本；
+/// 都不存在时返回 None，调用方回退重建式 prompt。
+pub fn take_conversation_ledger(key: &str) -> Option<Vec<Value>> {
+    if let Some((_, messages)) = conversation_ledger().lock().unwrap().remove(key) {
+        return Some(messages);
+    }
+    read_ledger_file(key)
+}
+
+/// 把本轮消息数组写回会话账本（内存 + 磁盘），后续轮次直接复用；
+/// 超出上限时淘汰最旧条目。
 pub fn register_conversation_ledger(key: &str, messages: Vec<Value>) {
+    write_ledger_file(key, &messages);
     let mut ledgers = conversation_ledger().lock().unwrap();
     ledgers.insert(key.to_string(), (crate::state::now_ms() as u64, messages));
     while ledgers.len() > CONVERSATION_LEDGER_LIMIT {
@@ -863,6 +1065,9 @@ pub fn register_conversation_ledger(key: &str, messages: Vec<Value>) {
 #[allow(dead_code)]
 pub fn drop_conversation_ledger(key: &str) {
     conversation_ledger().lock().unwrap().remove(key);
+    if let Some(path) = ledger_file_path(key) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// 账本续用时清理中间残留的旧 <turn_boundary> 系统消息（对齐 stripStaleTurnBoundaries）。
@@ -929,6 +1134,16 @@ pub fn sampling_body_params(model: &Value) -> Value {
 pub fn thinking_body_params(model: &Value, disable_thinking: bool) -> Value {
     let mut params = Map::new();
     let mode = model.get("thinkingMode").and_then(Value::as_str).unwrap_or("auto");
+    // 调试：把实际收到的 thinking 参数写文件（cargo-dev 不捕获子进程 stderr）。
+    {
+        let effort = model.get("reasoningEffort").and_then(Value::as_str).unwrap_or("(missing)");
+        let effort_options = model.get("reasoningOptions").map(|v| v.to_string()).unwrap_or_else(|| "(none)".into());
+        let line = format!("thinkingMode={mode} reasoningEffort={effort} reasoningOptions={effort_options} disable_thinking={disable_thinking}\n");
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open("C:/Users/ADMIN/AppData/Local/Temp/lyra-thinking.log") {
+            use std::io::Write;
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
     let enable = if disable_thinking {
         Some(false)
     } else {
@@ -1286,14 +1501,33 @@ pub async fn stream_chat_completion(
     tools: Option<&Value>,
     disable_thinking: bool,
     max_output_tokens: Option<u64>,
+    tool_choice: &str,
     stop_flag: Arc<AtomicBool>,
     on_chunk: &mut (dyn FnMut(&str) + Send + '_),
     on_reasoning: &mut (dyn FnMut(&str) + Send + '_),
-    on_usage_progress: &mut (dyn FnMut(Value) + Send + '_),
+    mut on_usage_progress: &mut (dyn FnMut(Value) + Send + '_),
     on_repetition: &mut (dyn FnMut(&'static str) + Send + '_),
+    conversation_id: &str,
 ) -> Result<StreamResult, String> {
     let base_url = model.get("baseUrl").and_then(Value::as_str).ok_or("模型缺少 baseUrl")?;
     let model_name = model.get("model").and_then(Value::as_str).unwrap_or_default();
+    // 请求级分隔符：SSE chunk 日志里标记每次新请求的起点 + 重置 chunk 计数器。
+    static CHUNK_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    CHUNK_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+    {
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("lyra-sse-chunks.log")))
+            .unwrap_or_else(|| std::path::PathBuf::from("lyra-sse-chunks.log"));
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "\n===== request @ {ts} | msgs={} | tools={} =====", messages.len(), tools.map(|t| t.as_array().map(|a| a.len()).unwrap_or(0)).unwrap_or(0));
+        }
+    }
 
     // 序列化前整理（对齐 providerMessages）：system 归并 → tool 序列规范化 →
     // 宿主标记转 Markdown（tool 结果原样保留）。
@@ -1317,21 +1551,6 @@ pub async fn stream_chat_completion(
             updated
         })
         .collect();
-
-    // 本地估算基线（对齐 estimatedPrompt）：消息正文 + 工具定义序列化。
-    // 必须在 prepared_messages 被 move 进 body 之前计算。
-    let estimated_prompt = {
-        let mut total = 0u64;
-        for message in &prepared_messages {
-            if let Some(content) = message.get("content").and_then(Value::as_str) {
-                total += estimate_text_tokens(content);
-            }
-        }
-        if let Some(tools) = tools {
-            total += estimate_text_tokens(&serde_json::to_string(tools).unwrap_or_default());
-        }
-        total
-    };
 
     let mut body = Map::new();
     body.insert("model".into(), json!(model_name));
@@ -1358,15 +1577,32 @@ pub async fn stream_chat_completion(
     // 降级为尾部 user 提醒（对齐 Electron 版 streamChat）。
     if tools.and_then(Value::as_array).map(|items| !items.is_empty()).unwrap_or(false) {
         let tools = tools.unwrap();
-        let (request_messages, tool_choice) = compatible_tool_request(model, &prepared_messages, tools, "auto");
+        let (request_messages, tool_choice) = compatible_tool_request(model, &prepared_messages, tools, tool_choice);
         body.insert("messages".into(), Value::Array(request_messages));
         body.insert("tools".into(), tools.clone());
         if let Some(choice) = tool_choice {
             body.insert("tool_choice".into(), json!(choice));
         }
     } else {
-        body.insert("messages".into(), Value::Array(prepared_messages));
+        body.insert("messages".into(), Value::Array(prepared_messages.clone()));
     }
+    // 调试：完整 body（含 messages）写文件，排查前缀缓存命中。
+    {
+        let body_json = serde_json::to_string_pretty(&Value::Object(body.clone())).unwrap_or_default();
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("lyra-thinking-body.log")))
+            .unwrap_or_else(|| std::path::PathBuf::from("lyra-thinking-body.log"));
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "\n===== body @ {ts} =====\n{body_json}");
+        }
+    }
+
 
     // no_proxy：对齐 Electron 版 undici fetch（默认不读环境变量代理）。reqwest 默认
     // 读 HTTP_PROXY/ALL_PROXY，本机 Clash 代理无 NO_PROXY 时连 127.0.0.1 也走代理，
@@ -1382,6 +1618,94 @@ pub async fn stream_chat_completion(
     if let Some(api_key) = model.get("apiKey").and_then(Value::as_str).filter(|key| !key.trim().is_empty()) {
         request = request.bearer_auth(api_key);
     }
+
+    // 服务端 live 状态轮询（对齐 Basalt web 的 topbar 实时数据）：请求发出后每 0.3s
+    // 读一次 {base_url}/metrics 的 live 对象，把服务端实时 prompt_tokens / generated /
+    // tok_s / prefill 写进 live_slot，流式限频块据此上报——prefill 阶段（首 token 前）
+    // 服务端 live.prompt_tokens 就是精确值，不用等流尾 usage chunk。
+    let live_slot: Arc<Mutex<LiveSlot>> = Arc::new(Mutex::new(LiveSlot::default()));
+    {
+        let live_slot = Arc::clone(&live_slot);
+        let live_base = base_url.to_string();
+        let live_stop = Arc::clone(&stop_flag);
+        std::thread::spawn(move || {
+            // 直接抄袭 Basalt web：/metrics 的 live（state/tok_s/prefill_tok_s_mean/
+            // prompt_tokens/generated）+ /slots 的 slot[0]（prefill_done/reused/
+            // state=prefill|decoding/is_processing）。/slots 是 prefill 进度条的
+            // 数据源（console-panes.js slotSections：prefill_done / prompt_tokens）。
+            let base = live_base.trim().trim_end_matches('/').to_string();
+            // baseUrl 常带 /v1 后缀（OpenAI 风格，chat_url 同款处理）；但 /metrics 与
+            // /slots 挂在服务根路径上，不剥掉 /v1 会 404 → guard 永远写不进值。
+            let base = base.strip_suffix("/v1").unwrap_or(&base).to_string();
+            let metrics_url = format!("{base}/metrics");
+            let slots_url = format!("{base}/slots");
+            let live_client = reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(2))
+                .timeout(std::time::Duration::from_secs(3))
+                .no_proxy()
+                .build();
+            let Ok(live_client) = live_client else { return };
+            // 全程轮询（对齐 Basalt web slotSections 持续刷新）：prefill 阶段读
+            // prefill_done/reused，decoding 阶段读 generated/tok_s。读满 max_ticks
+            // 次或 slot idle 才停（stop_flag 由调用方在流结束时置位）。
+            let max_ticks: u32 = 240; // 250ms × 240 = 60s 上限
+            let mut ticks: u32 = 0;
+            let mut seen_active = false;
+            while !live_stop.load(Ordering::SeqCst) && ticks < max_ticks {
+                ticks += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                // /metrics 的 live
+                let Ok(resp) = live_client.get(&metrics_url).send() else { break };
+                let Ok(text) = resp.text() else { break };
+                let Ok(parsed) = serde_json::from_str::<Value>(&text) else { continue };
+                let Some(live) = parsed.get("live") else { continue };
+                let state = live.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+                let phase = live.get("phase").and_then(Value::as_str).unwrap_or("").to_string();
+                let prompt = live.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+                let generated = live.get("generated").and_then(Value::as_u64).unwrap_or(0);
+                let tok_s = live.get("tok_s").and_then(Value::as_f64).unwrap_or(0.0);
+                let prefill = live.get("prefill_tok_s_mean").and_then(Value::as_f64).unwrap_or(0.0);
+                // /slots 的 slot[0]：prefill_done（已读 token）+ reused（前缀命中）
+                let (slot_prefill_done, slot_reused, slot_state) = live_client
+                    .get(&slots_url)
+                    .send()
+                    .ok()
+                    .and_then(|r| r.text().ok())
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|arr| arr.get(0).cloned())
+                    .map(|s| {
+                        (
+                            s.get("prefill_done").and_then(Value::as_u64).unwrap_or(0),
+                            s.get("reused").and_then(Value::as_u64).unwrap_or(0),
+                            s.get("state").and_then(Value::as_str).unwrap_or("").to_string(),
+                        )
+                    })
+                    .unwrap_or((0, 0, String::new()));
+                let mut guard = live_slot.lock().unwrap();
+                guard.state = state.clone();
+                guard.prompt_tokens = prompt;
+                guard.generated = generated;
+                guard.tok_s = tok_s;
+                guard.prefill_tok_s = prefill;
+                guard.prefill_done = slot_prefill_done;
+                guard.reused = slot_reused;
+                guard.phase = phase;
+                // slot idle 且本轮已经活跃过 → 流已结束，停线程。没活跃过不能停：
+                // 线程 spawn 在 request.send() 之前，第一帧（250ms）请求可能还没
+                // 进 slot，此时 idle 是「还没开始」不是「已结束」。
+                let active_now = slot_state != "idle"
+                    || state == "reading"
+                    || state == "generating"
+                    || prompt > 0;
+                if active_now {
+                    seen_active = true;
+                } else if seen_active {
+                    break;
+                }
+            }
+        });
+    }
+
     let response = request.send().await.map_err(|error| error.to_string())?;
     if !response.status().is_success() {
         let status = response.status();
@@ -1398,6 +1722,8 @@ pub async fn stream_chat_completion(
         reasoning: String::new(),
         tool_calls: Vec::new(),
         usage: None,
+        parse_error: None,
+        compaction_required: false,
     };
     // index → 已聚合的工具调用（id/name/arguments 分片拼接）。
     let mut tool_slots: Vec<(String, String, String)> = Vec::new();
@@ -1407,15 +1733,115 @@ pub async fn stream_chat_completion(
     let mut latest_usage_payload: Option<Value> = None;
     let mut latest_timings_payload: Option<Value> = None;
     let mut last_estimate_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    // 流式输出 token 实时计数：Basalt 一个 delta chunk = 一个 token（实测
+    // completion_tokens / chunk 数 ≈ 1.0），逐 chunk 累加即服务端同口径的精确
+    // 计数，不再按字符数估算（estimate_text_tokens 对 CJK/数字严重低估，实测
+    // 110 字符 content + 99 字符 reasoning 估 47，实际 139 token）。
+    let mut streaming_output_tokens: u64 = 0;
     // 流内重复检测（对齐 createStreamRepetitionGuard）：content/reasoning 双通道。
     let mut content_guard = crate::repetition::StreamRepetitionGuard::new("content");
     let mut reasoning_guard = crate::repetition::StreamRepetitionGuard::new("reasoning");
 
-    while let Some(chunk) = stream.next().await {
-        if stop_flag.load(Ordering::SeqCst) {
-            return Ok(result);
+    // 会话级服务端基线（跨轮/跨重启）：上一轮流尾实测的 (prompt, cached)。流式期间
+    // 用它驱动计数条的缓存命中（前缀几乎不变，上一轮 cached 就是本轮 cached）。
+    let baseline_conversation = conversation_id.to_string();
+    let server_baseline = crate::llm::server_cache_baseline_for(&baseline_conversation);
+
+    // 流式进度上报：输入/缓存命中只用服务端实测。
+    //   · prefill 一发出（第一个 token 之前）：输入 = 上一轮服务端实测 prompt
+    //     （cache.json 基线，真实值；上下文计数不允许估算），缓存命中 = 上一轮
+    //     基线（前缀不变），输出 = 0；live 第一帧（≤250ms）起即为本轮实测值。
+    //   · 生成中：输出 = streaming_output_tokens（1 delta chunk = 1 token，精确），
+    //     输入/缓存命中同上 → 计数条全程实时跳动。
+    //   · 流尾 usage/timings chunk 到达：本轮服务端实测覆盖 prompt/cached/输出，
+    //     精确终值。
+    // 闭包不捕获 result/on_usage_progress/latest_server_usage（避免与循环内可变借冲突）。
+    let mut latest_server_usage: Option<Value> = None;
+    let emit_progress = |output_tokens: u64,
+                         prompt: u64,
+                         cached: u64,
+                         prefill_tok_s: f64,
+                         tok_s: f64,
+                         prefill_progress: u64,
+                         on_usage_progress: &mut (dyn FnMut(Value) + Send + '_)| {
+        let mut usage = json!({
+            "promptTokens": prompt,
+            "completionTokens": output_tokens,
+            "totalTokens": prompt + output_tokens,
+            "estimated": false
+        });
+        if cached > 0 {
+            usage["cachedPromptTokens"] = json!(cached.min(prompt));
         }
-        let bytes = chunk.map_err(|error| error.to_string())?;
+        if prefill_tok_s > 0.0 {
+            usage["prefillTokensPerSecond"] = json!(prefill_tok_s);
+        }
+        if tok_s > 0.0 {
+            usage["tokensPerSecond"] = json!(tok_s);
+        }
+        // prefill 进度（0-100）：/slots 的 prefill_done / prompt_tokens。prefill 阶段
+        // 计数条显示「预填充 47%」而不是干等（对齐 Basalt web slot 卡的进度条）。
+        if prefill_progress > 0 {
+            usage["prefillProgress"] = json!(prefill_progress.min(100));
+        }
+        // 诊断：每次上报写一行（流式期间计数条数据源追踪）。
+        {
+            let path = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|p| p.join("lyra-usage-progress.log")))
+                .unwrap_or_else(|| std::path::PathBuf::from("lyra-usage-progress.log"));
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(f, "{usage}");
+            }
+        }
+        on_usage_progress(usage);
+    };
+
+    // prefill/排队空窗：请求已发出但第一个 token 还没到。立即发一次（输入=本轮
+    // prompt 实测，缓存命中=上一轮基线 reused——前缀逐字节延续，上轮命中数就是
+    // 本轮 prefill 完成的命中数，输出=0）→ 计数条立即有数，不再等首 token。
+    // prefill/decode 速率常驻：读 live_slot 当前值（live 线程已启动，prefill_tok_s_mean
+    // 在 prefill 一开始就有值），计数条第一帧就带「预填充 X tok/s」。
+    {
+        let guard = live_slot.lock().unwrap();
+        let baseline_reused = server_baseline.map(|(_, _, reused)| reused).unwrap_or(0);
+        let cached = if guard.reused > 0 { guard.reused } else { baseline_reused };
+        let progress = if guard.prefill_done > 0 && guard.prompt_tokens > 0 {
+            (guard.prefill_done * 100 / guard.prompt_tokens).min(100)
+        } else {
+            0
+        };
+        emit_progress(
+            0,
+            if guard.prompt_tokens > 0 { guard.prompt_tokens } else { server_baseline.map(|baseline| baseline.0).unwrap_or(0) },
+            cached,
+            guard.prefill_tok_s,
+            guard.tok_s,
+            progress,
+            &mut on_usage_progress,
+        );
+    }
+
+    // prefill 阶段 SSE 流不吐 chunk（服务端在算 prompt），while 循环卡在
+    // stream.next().await → 限频块永不执行 → 计数条 prefill 期间不更新。
+    // 用 select! 包一层：每 0.5s 醒一次读 live_slot 上报（prefill 速率/实时进度），
+    // chunk 先到处理 chunk，定时器先到处理限频上报。
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // 实时压缩中断（用户规则）：只要服务端实测占用（live prompt+generated）达到
+    // 压缩阈值（85%），无论此刻在 prefill/思考/生成，立刻打断本次流式，交回 agent
+    // 循环马上执行压缩，压缩后原地重发本轮。
+    let context_limit_tokens = model_limit_tokens(model);
+    let mut compaction_required = false;
+    loop {
+        tokio::select! {
+            chunk = stream.next() => {
+                let Some(chunk) = chunk else { break };
+                if stop_flag.load(Ordering::SeqCst) {
+                    return Ok(result);
+                }
+                let bytes = chunk.map_err(|error| error.to_string())?;
         buffer.push_str(&String::from_utf8_lossy(&bytes));
         // 按行消费 SSE；残行留在 buffer 等下一块。
         while let Some(position) = buffer.find('\n') {
@@ -1434,21 +1860,61 @@ pub async fn stream_chat_completion(
             let Ok(parsed) = serde_json::from_str::<Value>(payload) else {
                 continue;
             };
+            // 调试：记录每个请求的前 3 个 chunk + 所有含 reasoning/thinking 的 chunk。
+            // CHUNK_COUNT 在函数开头（请求级分隔符处）重置为 0。
+            {
+                let n = CHUNK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let has_reasoning = payload.contains("reasoning_content") || payload.contains("\"reasoning\"") || payload.contains("\"thinking\"");
+                let is_head = n < 3;
+                if is_head || has_reasoning {
+                    let path = std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(|p| p.join("lyra-sse-chunks.log")))
+                        .unwrap_or_else(|| std::path::PathBuf::from("lyra-sse-chunks.log"));
+                    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
+                    if let Some(f) = file.as_mut() {
+                        use std::io::Write;
+                        let tag = if is_head { "head" } else if has_reasoning { "reasoning" } else { "tail" };
+                        let _ = writeln!(f, "chunk {n} [{tag}]: {}", &payload[..payload.len().min(400)]);
+                    }
+                }
+            }
             if let Some(usage) = parsed.get("usage").filter(|value| value.is_object()) {
                 latest_usage_payload = Some(merge_usage_payload(latest_usage_payload.as_ref(), usage));
                 if let Some(payload) = latest_usage_payload.as_ref() {
                     let converted = token_usage_from_payload(payload, latest_timings_payload.as_ref());
                     result.usage = Some(converted.clone());
+                    // 本轮服务端实测到达：后续流式进度与跨轮基线都用它。
+                    latest_server_usage = Some(converted.clone());
+                    let cached = converted.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+                    // reused 语义 = 前缀命中 token 数：优先 timings.cache_n，缺省用
+                    // usage 的 cached（同源）；绝不能用 prompt-cached——那是 miss 数，
+                    // 会把「全未命中」写成「全命中」（57K 冷缓存实测被污染成 57322）。
+                    let reused = latest_timings_payload.as_ref()
+                        .and_then(|t| t.get("cache_n")).and_then(Value::as_u64)
+                        .unwrap_or(cached);
+                    crate::llm::note_server_cache_baseline(&baseline_conversation, &converted, reused);
                     on_usage_progress(converted);
                 }
             }
             if let Some(timings) = parsed.get("timings").filter(|value| value.is_object()) {
                 latest_timings_payload = Some(merge_timings_payload(latest_timings_payload.as_ref(), timings));
-                if let Some(payload) = latest_usage_payload.as_ref() {
-                    let converted = token_usage_from_payload(payload, latest_timings_payload.as_ref());
-                    result.usage = Some(converted.clone());
-                    on_usage_progress(converted);
-                }
+                // Basalt 把 timings 与 usage 分开发送（timings 在前一个 chunk、usage 在
+                // 最后一个 chunk），且都只在流尾出现。timings 一到就立即上报：prompt_n
+                // 与 predicted_per_second 已足够算出输入/输出/解码/预填充速度，不必再等
+                // usage chunk 配对——否则 prefill 与整个生成期间计数条都是空的。
+                let converted = token_usage_from_payload(
+                    latest_usage_payload.as_ref().unwrap_or(&json!({})),
+                    latest_timings_payload.as_ref(),
+                );
+                result.usage = Some(converted.clone());
+                latest_server_usage = Some(converted.clone());
+                let cached = converted.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+                let reused = latest_timings_payload.as_ref()
+                    .and_then(|t| t.get("cache_n")).and_then(Value::as_u64)
+                    .unwrap_or(cached);
+                crate::llm::note_server_cache_baseline(&baseline_conversation, &converted, reused);
+                on_usage_progress(converted);
             }
             let Some(choice) = parsed.get("choices").and_then(Value::as_array).and_then(|items| items.first()) else {
                 continue;
@@ -1458,23 +1924,12 @@ pub async fn stream_chat_completion(
             };
             if let Some(content) = text_field(&delta["content"]) {
                 result.content.push_str(&content);
+                streaming_output_tokens += 1;
                 on_chunk(&content);
                 // 重复循环判定：命中即回调通知并截断返回，调用方据此停止。
                 if let Some(detection) = content_guard.push(&content) {
                     on_repetition(detection.channel);
                     return finish(result, &mut tool_slots, started_at);
-                }
-                // 限频估算进度：最多每秒一次，让上下文环在生成过程中跟随跳动。
-                if last_estimate_at.elapsed().as_millis() >= 1000 {
-                    last_estimate_at = std::time::Instant::now();
-                    let output_tokens =
-                        estimate_text_tokens(&result.content) + estimate_text_tokens(&result.reasoning);
-                    on_usage_progress(json!({
-                        "promptTokens": estimated_prompt,
-                        "completionTokens": output_tokens,
-                        "totalTokens": estimated_prompt + output_tokens,
-                        "estimated": true
-                    }));
                 }
             }
             let reasoning = delta
@@ -1484,13 +1939,115 @@ pub async fn stream_chat_completion(
                 .or_else(|| delta.get("thinking").and_then(text_field));
             if let Some(reasoning) = reasoning {
                 result.reasoning.push_str(&reasoning);
+                streaming_output_tokens += 1;
+                // 调试：确认 on_reasoning 回调是否被触发。
+                if result.reasoning.len() <= 80 {
+                    let path = std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(|p| p.join("lyra-reasoning-hit.log")))
+                        .unwrap_or_else(|| std::path::PathBuf::from("lyra-reasoning-hit.log"));
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let _ = writeln!(f, "\n===== reasoning-hit @ {ts} =====\n{}", &result.reasoning);
+                    }
+                }
                 on_reasoning(&reasoning);
                 if let Some(detection) = reasoning_guard.push(&reasoning) {
                     on_repetition(detection.channel);
                     return finish(result, &mut tool_slots, started_at);
                 }
             }
+            // 限频进度：最多每秒一次，让上下文环与计数条在生成过程中跟随跳动。
+            // 放在 content/reasoning/tool_calls 三个分支之后统一处理——思考阶段
+            // （只有 reasoning chunk）也要跳计数，不能只挂在 content 分支里。
+            // 输入/缓存命中用服务端实测（上一轮基线，或流尾到达后的本轮实测）；
+            // 输出用 streaming_output_tokens 逐 chunk 精确计数；没有基线就留空。
+            if last_estimate_at.elapsed().as_millis() >= 1000 {
+                last_estimate_at = std::time::Instant::now();
+                // 服务端 live 实测优先（prefill 阶段就有精确 prompt_tokens + 实时
+                // generated/tok_s/prefill），其次流尾 usage，最后上一轮实测基线（真实值）。
+                let live = {
+                    let guard = live_slot.lock().unwrap();
+                    (
+                        guard.prompt_tokens,
+                        guard.generated,
+                        guard.tok_s,
+                        guard.prefill_tok_s,
+                        guard.prefill_done,
+                        guard.reused,
+                        guard.phase.clone(),
+                    )
+                };
+                let (prompt, cached, output_tokens, prefill_tok_s, tok_s, prefill_progress) = if live.0 > 0 {
+                    let progress = if live.4 > 0 && live.0 > 0 { (live.4 * 100 / live.0).min(100) } else { 0 };
+                    let cached = if live.5 > 0 { live.5 } else {
+                        server_baseline.map(|(_, _, reused)| reused).unwrap_or(0)
+                    };
+                    // reading 阶段（prefill）输出 0；decoding 阶段实时输出。
+                    let reading = live.6.contains("reading") || live.6.contains("prefill");
+                    let output = if reading { 0 } else { live.1 };
+                    (live.0, cached, output, live.3, live.2, progress)
+                } else if let Some(usage) = latest_server_usage.as_ref() {
+                    // 流尾实测到达：prompt/cached 用实测，prefill/decode 速率读 live_slot
+                    // 兜底（常驻，不塞 0）。
+                    let guard = live_slot.lock().unwrap();
+                    let prefill_s = if guard.prefill_tok_s > 0.0 {
+                        guard.prefill_tok_s
+                    } else {
+                        latest_timings_payload.as_ref()
+                            .and_then(|t| t.get("prompt_per_second")).and_then(Value::as_f64).unwrap_or(0.0)
+                    };
+                    let decode_s = if guard.tok_s > 0.0 {
+                        guard.tok_s
+                    } else {
+                        latest_timings_payload.as_ref()
+                            .and_then(|t| t.get("predicted_per_second")).and_then(Value::as_f64).unwrap_or(0.0)
+                    };
+                    (
+                        usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0),
+                        usage.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0),
+                        streaming_output_tokens,
+                        prefill_s,
+                        decode_s,
+                        0,
+                    )
+                } else {
+                    // live 还没填（live 线程 250ms 一帧）：读 live_slot 当前值兜底，
+                    // prefill/decode 速率常驻不塞 0。
+                    let guard = live_slot.lock().unwrap();
+                    let cached = if guard.reused > 0 {
+                        guard.reused
+                    } else {
+                        server_baseline.map(|(_, _, reused)| reused).unwrap_or(0)
+                    };
+                    (
+                        if guard.prompt_tokens > 0 { guard.prompt_tokens } else { server_baseline.map(|baseline| baseline.0).unwrap_or(0) },
+                        cached,
+                        streaming_output_tokens,
+                        guard.prefill_tok_s,
+                        guard.tok_s,
+                        if guard.prefill_done > 0 && guard.prompt_tokens > 0 {
+                            (guard.prefill_done * 100 / guard.prompt_tokens).min(100)
+                        } else {
+                            0
+                        },
+                    )
+                };
+                emit_progress(output_tokens, prompt, cached, prefill_tok_s, tok_s, prefill_progress, &mut on_usage_progress);
+                if context_limit_tokens > 0
+                    && live.0 > 0
+                    && (live.0 + live.1) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
+                {
+                    compaction_required = true;
+                    break;
+                }
+            }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                streaming_output_tokens += 1;
                 for call in calls {
                     let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                     while tool_slots.len() <= index {
@@ -1508,7 +2065,64 @@ pub async fn stream_chat_completion(
                 }
             }
         }
+            }
+            // 定时器分支：prefill 阶段 SSE 不吐 chunk，每 0.5s 醒一次读 live_slot
+            // 上报服务端实时 prefill 速率/进度（限频块内部 1s 节流）。
+            _ = ticker.tick() => {
+                if last_estimate_at.elapsed().as_millis() >= 1000 {
+                    last_estimate_at = std::time::Instant::now();
+                    let live = {
+                        let guard = live_slot.lock().unwrap();
+                        (
+                            guard.prompt_tokens,
+                            guard.generated,
+                            guard.tok_s,
+                            guard.prefill_tok_s,
+                            guard.prefill_done,
+                            guard.reused,
+                            guard.phase.clone(),
+                        )
+                    };
+                    if live.0 > 0 {
+                        // 抄袭 Basalt web slotSections：reading 阶段显示 prefill 进度/
+                        // 速率 + 输出 0；decoding 阶段显示 decode 速率 + 实时输出。
+                        // 判定用 live.phase（"reading the prompt"）+ slot state 双保险：
+                        // prefill_done 在 prefill 前段是 None（服务端 16K 一批才发），
+                        // 但 phase 一开始就是 "reading the prompt"。
+                        let reading = live.6.contains("reading") || live.6.contains("prefill");
+                        let progress = if live.4 > 0 && live.0 > 0 {
+                            (live.4 * 100 / live.0).min(100)
+                        } else {
+                            0
+                        };
+                        let cached = if live.5 > 0 { live.5 } else {
+                            server_baseline.map(|(_, _, reused)| reused).unwrap_or(0)
+                        };
+                        // prefill 和 decode 两个速率常驻（对齐 Basalt web slot 卡）：
+                        // prefill_tok_s_mean 全程有值，tok_s decoding 后才有。
+                        // reading 阶段输出 0，decode 阶段实时输出。
+                        let output = if reading { 0 } else { live.1 };
+                        emit_progress(
+                            output,
+                            live.0,
+                            cached,
+                            live.3,
+                            live.2,
+                            progress,
+                            &mut on_usage_progress,
+                        );
+                        if context_limit_tokens > 0
+                            && (live.0 + live.1) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
+                        {
+                            compaction_required = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
+    result.compaction_required = compaction_required;
     finish(result, &mut tool_slots, started_at)
 }
 
@@ -1529,7 +2143,14 @@ fn finish(
             json!({})
         } else {
             // 修复式解析（对齐 parseToolArgumentsJson）：半引号键/裸键/缺花括号/尾逗号。
-            parse_tool_arguments_json(&arguments).unwrap_or_else(|| json!({ "_raw": arguments }))
+            match parse_tool_arguments_json(&arguments) {
+                Some(parsed) => parsed,
+                None => {
+                    // 解析失败：记录错误描述供循环挂纠正消息，参数以 _raw 兜底。
+                    result.parse_error = Some(arguments.chars().take(200).collect());
+                    json!({ "_raw": arguments })
+                }
+            }
         };
         result.tool_calls.push(json!({
             "id": if id.is_empty() { format!("call_{}", uuid::Uuid::new_v4()) } else { id },
@@ -1554,13 +2175,33 @@ pub async fn complete_once(
         None,
         disable_thinking,
         max_output_tokens,
+        "auto",
         Arc::new(AtomicBool::new(false)),
         &mut |_| {},
         &mut |_| {},
         &mut |_| {},
         &mut |_| {},
+        "",
     )
     .await
+}
+
+/// 全链路追踪日志（调试用）：agent/chat 模式从收到消息到回复的每个关键节点。
+/// 写 current_exe 同目录的 lyra-agent-trace.log。
+pub fn trace(line: &str) {
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.join("lyra-agent-trace.log")))
+        .unwrap_or_else(|| std::path::PathBuf::from("lyra-agent-trace.log"));
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// 截断字符串用于日志（按字符数，避免 panic 在多字节边界）。
+pub fn trace_cut(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect::<String>().replace('\n', "⏎")
 }
 
 /// 抽样估算 token（对齐 estimateTextTokensSampled）：几 MB 文本按 stride 采样外推，
@@ -1593,27 +2234,6 @@ pub fn estimate_text_tokens_sampled(value: &str) -> u64 {
     let total = chars.len() as f64;
     let per_sample = ascii as f64 / 4.0 + other as f64;
     ((per_sample * total) / sampled as f64).ceil() as u64
-}
-
-/// 旧思考瘦身（对齐 stripOldReasoning）：只保留最新一条 reasoning_content 全文，
-/// 更早的思考换占位符。不能直接删字段：部分服务端要求 assistant 消息带 reasoning_content。
-pub const REASONING_DISCARDED_PLACEHOLDER: &str = "（前轮思考已省略）";
-
-pub fn strip_old_reasoning(messages: &mut [Value]) -> usize {
-    let last_assistant = messages.iter().rposition(|message| message.get("role").and_then(Value::as_str) == Some("assistant"));
-    let mut stripped = 0usize;
-    for (index, message) in messages.iter_mut().enumerate() {
-        if message.get("role").and_then(Value::as_str) == Some("assistant")
-            && message.get("reasoning_content").and_then(Value::as_str).is_some()
-            && last_assistant != Some(index)
-        {
-            if let Some(object) = message.as_object_mut() {
-                object.insert("reasoning_content".into(), json!(REASONING_DISCARDED_PLACEHOLDER));
-                stripped += 1;
-            }
-        }
-    }
-    stripped
 }
 
 /// assistant 消息携带的工具调用 id 清单（对齐 toolCallIds）。
