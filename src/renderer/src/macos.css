@@ -403,12 +403,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .session-row.active .session-row-main,
 .session-row:hover .session-row-main { color:#4cd964; background:transparent; }
 .chat-minimap-list > button:hover,
-.chat-minimap-list > button.hovered,
-.chat-minimap-list > button.current { border-color:transparent; background:transparent; }
+.chat-minimap-list > button.hovered { border-color:transparent; background:rgba(255,255,255,.06); }
+.chat-minimap-list > button.current { border-color:rgba(76,217,100,.22); background:rgba(76,217,100,.1); }
 .chat-minimap-list > button:hover .chat-minimap-message strong,
-.chat-minimap-list > button.hovered .chat-minimap-message strong,
+.chat-minimap-list > button.hovered .chat-minimap-message strong { color:#f2f2f2; }
 .chat-minimap-list > button.current .chat-minimap-message strong { color:#4cd964; }
-.chat-minimap-list > button.current .chat-minimap-number { background:transparent; color:#4cd964; }
+.chat-minimap-list > button.current .chat-minimap-number { background:#4cd964; color:#0b0b0b; }
 .project-open-empty, .skills-empty, .token-chart-empty { background:#151515; box-shadow:inset 0 1px rgba(255,255,255,.035); }
 .chat-column { border-left-color:rgba(255,255,255,.055); background:#101010; box-shadow:none; backdrop-filter:none; }
 .chat-header { border-bottom-color:rgba(255,255,255,.065); background:#151515; box-shadow:none; backdrop-filter:none; }

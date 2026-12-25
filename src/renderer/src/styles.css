@@ -4325,8 +4325,8 @@ kbd {
   position: absolute;
   z-index: 70;
   top: 50%;
-  left: 10px;
-  width: 28px;
+  left: 12px;
+  width: 18px;
   height: 260px;
   transform: translateY(-50%);
   cursor: pointer;
@@ -4335,11 +4335,11 @@ kbd {
 
 .chat-minimap-markers {
   display: flex;
-  width: 28px;
+  width: 18px;
   height: 100%;
   flex-direction: column;
   align-items: flex-start;
-  gap: 7px;
+  gap: 8px;
   overflow-x: visible;
   overflow-y: auto;
   padding: 4px 0;
@@ -4350,58 +4350,59 @@ kbd {
   display: none;
 }
 
+/* 快捷导航导轨：胶囊短标，当前消息绿色发光，与全黑主题呼应 */
 .chat-minimap-markers > button {
   position: relative;
   z-index: 1;
   flex: 0 0 auto;
-  width: 8px;
-  height: 2px;
-  min-height: 2px;
+  width: 12px;
+  height: 3px;
+  min-height: 3px;
   padding: 0;
   border: 0;
-  border-radius: 2px;
-  background: #687386;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.24);
   cursor: pointer;
   pointer-events: auto;
   transition:
-    width 120ms ease,
-    background 120ms ease,
-    transform 120ms ease;
+    width 140ms ease,
+    background 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .chat-minimap-markers > button:hover {
-  width: 25px;
-  background: #c8c0ff;
-  transform: translateX(1px);
+  width: 18px;
+  background: rgba(255, 255, 255, 0.62);
 }
 
 .chat-minimap-markers > button.user {
-  background: #697386;
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .chat-minimap-markers > button.current {
-  background: #a99eff;
+  width: 18px;
+  background: #4cd964;
+  box-shadow: 0 0 8px rgba(76, 217, 100, 0.55);
 }
 
-.chat-minimap-panel {
+/* 弹框紧贴导轨；子选择器提特异性，压过主题层旧的灰底分组规则 */
+.chat-minimap .chat-minimap-panel {
   position: absolute;
   top: 50%;
-  left: 20px;
+  left: 26px;
   display: grid;
-  width: 300px;
-  max-height: min(390px, calc(100vh - 180px));
-  grid-template-rows: 42px minmax(0, 1fr);
+  width: 280px;
+  max-height: min(360px, calc(100vh - 200px));
+  grid-template-rows: 40px minmax(0, 1fr);
   transform: translateY(-50%);
   overflow: hidden;
-  border: 1px solid #3b424f;
-  border-radius: 14px;
-  background: rgba(31, 33, 39, 0.98);
-  box-shadow:
-    0 18px 48px rgba(0, 0, 0, 0.48),
-    0 0 0 1px rgba(255, 255, 255, 0.025);
-  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(17, 17, 17, 0.97);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(24px) saturate(140%);
   cursor: default;
-  animation: chat-nav-enter 120ms ease-out;
+  animation: chat-nav-enter 140ms ease-out;
 }
 
 .chat-minimap-panel > header {
@@ -4410,26 +4411,27 @@ kbd {
   justify-content: space-between;
   gap: 10px;
   padding: 0 12px;
-  border-bottom: 1px solid rgba(122, 132, 148, 0.18);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .chat-minimap-panel > header strong {
-  color: #f0f2f6;
-  font-size: 11px;
+  color: #f2f2f2;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .chat-minimap-panel > header span {
-  color: #7f8998;
-  font-size: 9px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10px;
 }
 
 .chat-minimap-list {
   display: grid;
   min-height: 0;
   align-content: start;
-  gap: 3px;
+  gap: 4px;
   overflow-y: auto;
-  padding: 6px;
+  padding: 8px;
   overscroll-behavior: contain;
 }
 
@@ -4437,43 +4439,44 @@ kbd {
   display: grid;
   width: 100%;
   min-width: 0;
-  grid-template-columns: 24px minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 9px;
   align-items: center;
-  padding: 8px;
+  padding: 8px 9px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
-  color: #cdd2da;
+  color: #d6d6d6;
   text-align: left;
   cursor: pointer;
+  transition: background 120ms ease;
 }
 
 .chat-minimap-list > button:hover,
 .chat-minimap-list > button.hovered {
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .chat-minimap-list > button.current {
-  border-color: rgba(169, 158, 255, 0.28);
-  background: rgba(139, 124, 246, 0.14);
+  border-color: rgba(76, 217, 100, 0.22);
+  background: rgba(76, 217, 100, 0.1);
 }
 
 .chat-minimap-number {
   display: grid;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   place-items: center;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.055);
-  color: #818b99;
-  font-size: 8px;
-  font-weight: 750;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 9px;
+  font-weight: 700;
 }
 
 .chat-minimap-list > button.current .chat-minimap-number {
-  background: rgba(139, 124, 246, 0.24);
-  color: #cfc9ff;
+  background: #4cd964;
+  color: #0b0b0b;
 }
 
 .chat-minimap-message {
@@ -4484,18 +4487,18 @@ kbd {
 
 .chat-minimap-message strong {
   overflow: hidden;
-  color: #e5e8ed;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.35;
+  color: #ececec;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .chat-minimap-message small {
   overflow: hidden;
-  color: #778190;
-  font-size: 8px;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 9px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -8147,11 +8150,15 @@ div.agent-command-terminal pre {
 }
 
 .image-context-menu button:hover,
-.message-result-actions .result-icon-button:hover,
-.chat-minimap-list > button.current {
+.message-result-actions .result-icon-button:hover {
   border-color: transparent;
   background: rgba(10, 132, 255, 0.14);
   color: #8cc8ff;
+}
+
+.chat-minimap-list > button.current {
+  border-color: rgba(76, 217, 100, 0.22);
+  background: rgba(76, 217, 100, 0.1);
 }
 
 .message-body blockquote {
@@ -8159,12 +8166,12 @@ div.agent-command-terminal pre {
 }
 
 .chat-minimap-markers > button:hover {
-  background: #64b5ff;
+  background: rgba(255, 255, 255, 0.62);
 }
 
 .chat-minimap-list > button.current .chat-minimap-number {
-  background: rgba(10, 132, 255, 0.24);
-  color: #b7dcff;
+  background: #4cd964;
+  color: #0b0b0b;
 }
 
 .agent-operation-block.running::before,
