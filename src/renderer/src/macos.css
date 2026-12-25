@@ -517,6 +517,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .mac-calendar-days button.selected { background:#e2e2e2; color:#111; }
 input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
 .file-run-output { background:#0b0b0b; }
+/* 设置弹框内部行统一纯黑：基础层写死的蓝黑 #131821/#2e3643/#303847 此前透底。 */
+.skill-item, .model-row, .token-calendar-detail, .token-days>button {
+  background:#0b0b0b;
+  border-color:rgba(255,255,255,.09);
+}
+.skill-item:hover, .model-row:hover { background:#161616; border-color:rgba(255,255,255,.14); }
+.toggle-track { background:#3a3a3a; }
 @media (max-width:1180px) {
   .titlebar-workspace, .status-center { display:none; }
 .settings-modal-backdrop, .about-modal-backdrop, .token-chart-overlay, .skill-editor-overlay { padding:16px; }
