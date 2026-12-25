@@ -15,7 +15,6 @@ mod repetition;
 mod skills;
 mod state;
 mod storage;
-mod terminal;
 mod tools;
 mod web_tools;
 
@@ -156,10 +155,6 @@ pub fn run() {
             commands::command_run,
             commands::command_stop,
             commands::code_run,
-            terminal::terminal_create,
-            terminal::terminal_write,
-            terminal::terminal_resize,
-            terminal::terminal_close,
             // MCP
             mcp::mcp_list,
             mcp::mcp_save,

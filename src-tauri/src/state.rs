@@ -43,8 +43,6 @@ pub struct AppState {
     pub approval_senders: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     /// 运行中 agent 的会话缓冲。
     pub live_sessions: Arc<Mutex<HashMap<String, LiveAgentSession>>>,
-    /// 终端进程表：id → pty master/child 句柄。
-    pub terminals: Arc<Mutex<HashMap<String, Arc<crate::terminal::TerminalHandle>>>>,
     /// 命令进程表：id → 子进程句柄。
     pub commands: Arc<Mutex<HashMap<String, Arc<Mutex<Option<tokio::process::Child>>>>>>,
     /// MCP 管理器。
@@ -67,7 +65,6 @@ impl AppState {
             guidance_queues: Arc::new(Mutex::new(HashMap::new())),
             approval_senders: Arc::new(Mutex::new(HashMap::new())),
             live_sessions: Arc::new(Mutex::new(HashMap::new())),
-            terminals: Arc::new(Mutex::new(HashMap::new())),
             commands: Arc::new(Mutex::new(HashMap::new())),
             mcp: Arc::new(Mutex::new(None)),
             active_image_request: Arc::new(Mutex::new(None)),

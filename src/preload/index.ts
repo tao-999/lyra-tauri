@@ -19,7 +19,6 @@ import type {
   ImageGenerationEvent,
   ImageGenerationRequest,
   LiveAgentSessionMeta,
-  TerminalCreateRequest,
   PersistedConversation,
   ChatMessage,
   WorkspaceChangePayload,
@@ -267,14 +266,6 @@ const api = {
       'code_run',
       { request }
     )
-  },
-  terminal: {
-    create: (request: TerminalCreateRequest) => invoke<boolean>('terminal_create', { request }),
-    write: (id: string, data: string) => invoke<boolean>('terminal_write', { id, data }),
-    resize: (id: string, cols: number, rows: number) => invoke<boolean>('terminal_resize', { id, cols, rows }),
-    close: (id: string) => invoke<boolean>('terminal_close', { id }),
-    onEvent: (callback: (event: { id: string; type: 'data' | 'exit'; data: string }) => void) =>
-      subscribe<{ id: string; type: 'data' | 'exit'; data: string }>('terminal:event', callback)
   },
   mcp: {
     list: () => invoke<McpServerSnapshot>('mcp_list'),

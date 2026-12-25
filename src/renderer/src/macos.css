@@ -189,13 +189,7 @@ input::placeholder, textarea::placeholder { color:rgba(235,235,245,.34); }
 .open-workspace-card:hover { background:rgba(10,132,255,.1); }
 .workspace-bottom-panel-bar { border-top-color:rgba(255,255,255,.075); background:rgba(36,39,48,.9); }
 .workspace-bottom-panel-bar>button.active { color:#fff; box-shadow:inset 0 -2px var(--mac-blue); }
-.terminal-panel, .xterm-host, .file-run-output { background:#0d0f14; }
-.terminal-panel { border-top:1px solid rgba(255,255,255,.075); background:rgba(17,19,24,.96); box-shadow:inset 0 1px rgba(255,255,255,.025); }
-.xterm-host { padding:10px 12px; background:linear-gradient(180deg,#121419,#0e1015); }
-.xterm .xterm-viewport { background:transparent !important; }
-.xterm .xterm-screen { filter:saturate(108%); }
-.statusbar { min-height:22px; border-top:1px solid rgba(255,255,255,.07); background:rgba(34,38,48,.78); color:rgba(235,235,245,.52); backdrop-filter:blur(36px) saturate(165%); }
-.agent-inline-diff-bar { border-color:rgba(255,255,255,.1); border-radius:9px; background:rgba(46,49,59,.94); box-shadow:0 8px 22px rgba(0,0,0,.36); }
+.file-run-output { background:#0d0f14; }.agent-inline-diff-bar { border-color:rgba(255,255,255,.1); border-radius:9px; background:rgba(46,49,59,.94); box-shadow:0 8px 22px rgba(0,0,0,.36); }
 .diff-review-actions button:first-child { color:#ff6961; }
 .diff-review-actions button:last-child { color:#55dc78; }
 /* Every form and every modal/sheet uses one macOS material system. */
@@ -522,8 +516,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .mac-calendar-days button.today { box-shadow:inset 0 0 0 1px rgba(255,255,255,.42); color:#e0e0e0; }
 .mac-calendar-days button.selected { background:#e2e2e2; color:#111; }
 input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
-.statusbar { border-top-color:rgba(255,255,255,.055); background:#0b0b0b; }
-.terminal-panel, .xterm-host, .file-run-output { background:#0b0b0b; }
+.file-run-output { background:#0b0b0b; }
 @media (max-width:1180px) {
   .titlebar-workspace, .status-center { display:none; }
 .settings-modal-backdrop, .about-modal-backdrop, .token-chart-overlay, .skill-editor-overlay { padding:16px; }

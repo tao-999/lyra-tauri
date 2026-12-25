@@ -529,19 +529,6 @@ export type CodeRunResult = {
   timedOut: boolean
 }
 
-export type TerminalCreateRequest = {
-  id: string
-  cwd: string
-  cols: number
-  rows: number
-}
-
-export type TerminalDataEvent = {
-  id: string
-  type: 'data' | 'exit'
-  data: string
-}
-
 export type PersistedConversation = {
   id: string
   title: string

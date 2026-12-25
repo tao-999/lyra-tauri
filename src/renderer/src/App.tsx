@@ -579,16 +579,6 @@ export default function App(): React.JSX.Element {
 
         <FileWorkspace />
       </div>
-      <footer className="statusbar">
-        <span className="status-item">
-          <i className="status-dot online" />
-          本地模式
-        </span>
-        <span className="status-center">
-          {workspaceRoot || '未打开工作区'}
-        </span>
-        <span className="status-item">数据仅保存在本机</span>
-      </footer>
       <SettingsModalGate />
       {aboutOpen && (
         <div

@@ -1,10 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  beginPanelResize,
-  endPanelResize,
-  isPanelResizing,
-  onPanelResize
-} from '../panel-resize'
 import { attachEditorLayout } from '../editor-layout'
 import { confirmDialog } from './ConfirmDialog'
 import Editor, {
@@ -13,9 +7,6 @@ import Editor, {
   type OnChange,
   type OnMount
 } from '@monaco-editor/react'
-import { FitAddon } from '@xterm/addon-fit'
-import { Terminal } from '@xterm/xterm'
-import '@xterm/xterm/css/xterm.css'
 import {
   AlignJustify,
   Check,
@@ -33,9 +24,7 @@ import {
   LoaderCircle,
   Palette,
   Play,
-  Plus,
   RotateCcw,
-  SquareTerminal,
   X
 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
@@ -787,302 +776,6 @@ function changedLineCount(before: string, after: string): number {
   return Math.max(0, beforeEnd - start + 1) + Math.max(0, afterEnd - start + 1)
 }
 
-type TerminalSession = { id: string; label: string; exited: boolean }
-
-function TerminalView({
-  session,
-  root,
-  active,
-  onLabel,
-  onExit
-}: {
-  session: TerminalSession
-  root: string
-  active: boolean
-  onLabel: (sessionId: string, label: string) => void
-  onExit: (sessionId: string) => void
-}): React.JSX.Element {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const terminalRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
-  const onLabelRef = useRef(onLabel)
-  const onExitRef = useRef(onExit)
-  onLabelRef.current = onLabel
-  onExitRef.current = onExit
-
-  const fitTerminal = (): void => {
-    const container = containerRef.current
-    const terminal = terminalRef.current
-    const fit = fitRef.current
-    if (!container || !terminal || !fit) return
-    // 隐藏的面板与非活动标签容器尺寸为 0，fit 会把终端压成几列；
-    // 此时跳过，重新可见时 ResizeObserver 会再补一次。
-    if (!container.offsetWidth || !container.offsetHeight) return
-    try {
-      fit.fit()
-      void window.localAgent.terminal.resize(session.id, terminal.cols, terminal.rows)
-    } catch {
-      // The terminal may already be disposing.
-    }
-  }
-
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container) return
-    const terminal = new Terminal({
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
-      fontSize: 12,
-      lineHeight: 1.2,
-      scrollback: 5000,
-      allowProposedApi: false,
-      theme: {
-        background: '#111318',
-        foreground: '#f2f2f7',
-        cursor: '#64d2ff',
-        cursorAccent: '#111318',
-        selectionBackground: '#0a84ff66',
-        black: '#1c1c1e',
-        red: '#ff6961',
-        green: '#30d158',
-        yellow: '#ffd60a',
-        blue: '#409cff',
-        magenta: '#bf5af2',
-        cyan: '#64d2ff',
-        white: '#e5e5ea',
-        brightBlack: '#8e8e93',
-        brightWhite: '#ffffff'
-      }
-    })
-    const fitAddon = new FitAddon()
-    terminal.loadAddon(fitAddon)
-    terminal.open(container)
-    terminal.focus()
-    terminalRef.current = terminal
-    fitRef.current = fitAddon
-    fitTerminal()
-
-    const copySelection = async (): Promise<boolean> => {
-      const selected = terminal.getSelection()
-      if (!selected) return false
-      await navigator.clipboard.writeText(selected)
-      return true
-    }
-    const pasteClipboard = async (): Promise<void> => {
-      // 交给 xterm 处理括号粘贴模式，多行粘贴不会被 shell 逐行执行到一半。
-      terminal.paste(await navigator.clipboard.readText())
-      terminal.focus()
-    }
-    terminal.attachCustomKeyEventHandler((event) => {
-      if (event.type !== 'keydown') return true
-      const modifier = event.ctrlKey || event.metaKey
-      if (modifier && event.shiftKey && event.code === 'KeyC') {
-        void copySelection()
-        return false
-      }
-      if (modifier && event.shiftKey && event.code === 'KeyV') {
-        void pasteClipboard()
-        return false
-      }
-      if (modifier && !event.shiftKey && event.code === 'KeyC' && terminal.hasSelection()) {
-        void copySelection()
-        return false
-      }
-      // 无选区的 Ctrl+C 透传给 PTY，中断前台进程；Ctrl+L 由 shell 清屏。
-      return true
-    })
-    const handleContextMenu = (event: MouseEvent): void => {
-      event.preventDefault()
-      if (terminal.hasSelection()) void copySelection()
-      else void pasteClipboard()
-    }
-    container.addEventListener('contextmenu', handleContextMenu)
-    // 真 PTY 下行编辑、历史、补全都属于 shell 本身，按键原样转发。
-    const input = terminal.onData((data) => {
-      void window.localAgent.terminal.write(session.id, data)
-    })
-    const removeEvent = window.localAgent.terminal.onEvent((event) => {
-      if (event.id !== session.id) return
-      terminal.write(event.data)
-      if (event.type === 'exit') onExitRef.current(session.id)
-    })
-    void window.localAgent.terminal
-      .create({ id: session.id, cwd: root, cols: terminal.cols, rows: terminal.rows })
-      .then((label: unknown) => {
-        if (typeof label === 'string' && label) onLabelRef.current(session.id, label)
-      })
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (!isPanelResizing()) fitTerminal()
-    })
-    resizeObserver.observe(container)
-    const releaseResizeGate = onPanelResize((resizing) => {
-      if (!resizing) fitTerminal()
-    })
-
-    return () => {
-      resizeObserver.disconnect()
-      releaseResizeGate()
-      container.removeEventListener('contextmenu', handleContextMenu)
-      input.dispose()
-      removeEvent()
-      void window.localAgent.terminal.close(session.id)
-      terminal.dispose()
-      terminalRef.current = null
-      fitRef.current = null
-    }
-  }, [session.id, root])
-
-  useEffect(() => {
-    if (!active) return
-    fitTerminal()
-    terminalRef.current?.focus()
-  }, [active])
-
-  return <div ref={containerRef} className="xterm-host" style={{ display: active ? undefined : 'none' }} />
-}
-
-function TerminalPanel({
-  root,
-  height,
-  open,
-  onClose,
-  onResizeStart
-}: {
-  root: string
-  height: number
-  open: boolean
-  onClose: () => void
-  onResizeStart: (event: React.PointerEvent<HTMLDivElement>) => void
-}): React.JSX.Element {
-  // 首次打开面板才创建会话；收起面板不销毁，会话保持存活。
-  const [state, setState] = useState<{ sessions: TerminalSession[]; activeId: string }>({
-    sessions: [],
-    activeId: ''
-  })
-
-  useEffect(() => {
-    if (open && state.sessions.length === 0) {
-      const id = crypto.randomUUID()
-      setState({ sessions: [{ id, label: '', exited: false }], activeId: id })
-    }
-  }, [open, state.sessions.length])
-
-  const updateSession = (id: string, patch: Partial<TerminalSession>): void => {
-    setState((current) => ({
-      ...current,
-      sessions: current.sessions.map((item) => (item.id === id ? { ...item, ...patch } : item))
-    }))
-  }
-
-  const addSession = (): void => {
-    setState((current) => {
-      const id = crypto.randomUUID()
-      return { sessions: [...current.sessions, { id, label: '', exited: false }], activeId: id }
-    })
-  }
-
-  const closeSession = (id: string): void => {
-    setState((current) => {
-      const index = current.sessions.findIndex((item) => item.id === id)
-      if (index === -1) return current
-      const sessions = current.sessions.filter((item) => item.id !== id)
-      const fallback = sessions[Math.min(index, sessions.length - 1)]
-      return {
-        sessions,
-        activeId: current.activeId === id ? (fallback?.id ?? '') : current.activeId
-      }
-    })
-  }
-
-  const restartActive = (): void => {
-    setState((current) => {
-      if (!current.activeId) {
-        const id = crypto.randomUUID()
-        return { sessions: [{ id, label: '', exited: false }], activeId: id }
-      }
-      // 换一个新会话 id 重建视图，旧 PTY 在卸载时被关闭。
-      const id = crypto.randomUUID()
-      return {
-        sessions: current.sessions.map((item) =>
-          item.id === current.activeId ? { id, label: '', exited: false } : item
-        ),
-        activeId: id
-      }
-    })
-  }
-
-  const activeLabel = state.sessions.find((item) => item.id === state.activeId)?.label
-  return (
-    <section className="terminal-panel real-terminal" style={{ height }} hidden={!open}>
-      <div
-        className="terminal-resize-handle"
-        onPointerDown={onResizeStart}
-        title="拖动调整终端高度"
-      />
-      <header>
-        <div className="terminal-tabs">
-          {state.sessions.map((session, index) => (
-            <div
-              key={session.id}
-              className={`terminal-tab${session.id === state.activeId ? ' active' : ''}${
-                session.exited ? ' exited' : ''
-              }`}
-            >
-              <button
-                onClick={() => setState((current) => ({ ...current, activeId: session.id }))}
-                title={session.label || undefined}
-              >
-                终端 {index + 1}
-              </button>
-              <button
-                className="terminal-tab-close"
-                onClick={() => closeSession(session.id)}
-                aria-label="关闭终端"
-                title="关闭终端"
-              >
-                <X size={10} />
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="terminal-actions">
-          <span className="terminal-shell-name">
-            <SquareTerminal size={12} />
-            {activeLabel || '终端'}
-          </span>
-          <button className="icon-button" onClick={restartActive} title="重启终端">
-            <RotateCcw size={13} />
-          </button>
-          <button className="icon-button" onClick={addSession} title="新建终端">
-            <Plus size={13} />
-          </button>
-          <button className="icon-button" onClick={onClose} title="收起终端">
-            <X size={14} />
-          </button>
-        </div>
-      </header>
-      <div className="terminal-body">
-        {state.sessions.length === 0 ? (
-          <div className="terminal-empty-hint">没有打开的终端，点击 + 新建</div>
-        ) : (
-          state.sessions.map((session) => (
-            <TerminalView
-              key={session.id}
-              session={session}
-              root={root}
-              active={open && session.id === state.activeId}
-              onLabel={(id, label) => updateSession(id, { label })}
-              onExit={(id) => updateSession(id, { exited: true })}
-            />
-          ))
-        )}
-      </div>
-    </section>
-  )
-}
-
 export function FileWorkspace(): React.JSX.Element {
   const root = useAppStore((state) => state.workspaceRoot)
   const editorTheme = useAppStore((state) => state.editorTheme)
@@ -1112,7 +805,6 @@ export function FileWorkspace(): React.JSX.Element {
   const [showDiff, setShowDiff] = useState(false)
   const [showPreview, setShowPreview] = useState(false)
   const [copiedSource, setCopiedSource] = useState(false)
-  const [showTerminal, setShowTerminal] = useState(false)
   const [showRunOutput, setShowRunOutput] = useState(false)
   const [runningFile, setRunningFile] = useState(false)
   const [runResult, setRunResult] = useState<{
@@ -1121,9 +813,6 @@ export function FileWorkspace(): React.JSX.Element {
     exitCode: number
     timedOut: boolean
   } | null>(null)
-  const [terminalHeight, setTerminalHeight] = useState(() =>
-    Number(localStorage.getItem('layout-terminal-height') || 260)
-  )
   const [saveState, setSaveState] = useState('')
   const [draggingTab, setDraggingTab] = useState('')
   const [dragOverTab, setDragOverTab] = useState('')
@@ -1296,8 +985,6 @@ export function FileWorkspace(): React.JSX.Element {
       window.setTimeout(() => setSaveState(''), 1800)
       return
     }
-    setRunningFile(true)
-    setShowTerminal(false)
     setShowRunOutput(true)
     setRunResult(null)
     try {
@@ -1366,31 +1053,6 @@ export function FileWorkspace(): React.JSX.Element {
     closeFile(filePath)
   }
 
-  const beginTerminalResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    event.preventDefault()
-    const startY = event.clientY
-    const startHeight = terminalHeight
-    beginPanelResize('vertical')
-    const move = (pointerEvent: PointerEvent): void => {
-      const next = startHeight + (startY - pointerEvent.clientY)
-      setTerminalHeight(Math.max(150, Math.min(620, next)))
-    }
-    const stop = (): void => {
-      endPanelResize('vertical')
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', stop)
-      document.removeEventListener('pointercancel', stop)
-      window.removeEventListener('blur', stop)
-    }
-    document.addEventListener('pointermove', move)
-    document.addEventListener('pointerup', stop)
-    document.addEventListener('pointercancel', stop)
-    window.addEventListener('blur', stop)
-  }
-
-  useEffect(() => {
-    localStorage.setItem('layout-terminal-height', String(terminalHeight))
-  }, [terminalHeight])
 
   useEffect(() => {
     if (!tabContext) return
@@ -1858,13 +1520,6 @@ export function FileWorkspace(): React.JSX.Element {
             )}
           </div>
 
-          <TerminalPanel
-            root={root}
-            height={terminalHeight}
-            open={showTerminal}
-            onResizeStart={beginTerminalResize}
-            onClose={() => setShowTerminal(false)}
-          />
           {showRunOutput && (
             <section className="file-run-output">
               <header>
@@ -1892,22 +1547,10 @@ export function FileWorkspace(): React.JSX.Element {
             </section>
           )}
           <footer className="workspace-bottom-panel-bar">
-            <button
-              className={showTerminal ? 'active' : ''}
-              onClick={() => {
-                setShowRunOutput(false)
-                setShowTerminal((value) => !value)
-              }}
-              title={showTerminal ? '收起终端' : '打开终端'}
-            >
-              <SquareTerminal size={14} />
-              终端
-            </button>
             {runResult && (
               <button
                 className={showRunOutput ? 'active' : ''}
                 onClick={() => {
-                  setShowTerminal(false)
                   setShowRunOutput((value) => !value)
                 }}
               >
