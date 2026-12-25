@@ -4383,11 +4383,13 @@ kbd {
 
 /* 默认无激活高亮：current 与普通标记同貌，只有 hover 才有变长+提亮 */
 
-/* 弹框紧贴导轨；子选择器提特异性，压过主题层旧的灰底分组规则 */
+/* 弹框紧贴导轨；子选择器提特异性，压过主题层旧的灰底分组规则。
+   left 17px 与 18px 宽的导轨重叠 1px——消除中间死区，
+   否则鼠标跨空隙瞬间 mouseleave 触发、弹框直接消失。 */
 .chat-minimap .chat-minimap-panel {
   position: absolute;
   top: 50%;
-  left: 26px;
+  left: 17px;
   display: grid;
   width: 280px;
   max-height: min(360px, calc(100vh - 200px));
