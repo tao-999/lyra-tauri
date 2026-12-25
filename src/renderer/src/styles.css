@@ -1041,7 +1041,7 @@ body.is-resizing-vertical .minimap {
 
 /* AI 消息容器与左侧导航栏之间的间距 */
 .message-card.assistant {
-  padding-left: 28px;
+  padding-left: 36px;
 }
 
 .message-card.user .message-avatar {
