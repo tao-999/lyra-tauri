@@ -869,7 +869,8 @@ body.is-resizing-vertical .minimap {
 
 .message-list {
   overflow-y: auto;
-  padding: 12px 12px 24px 40px;
+  /* 头像列移除后内容左移贴上了导航栏，补回左间距。 */
+  padding: 12px 12px 24px 56px;
 }
 
 .chat-scroll-region {
