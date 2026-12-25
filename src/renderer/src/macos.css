@@ -404,7 +404,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .session-row:hover .session-row-main { color:#4cd964; background:transparent; }
 .chat-minimap-list > button:hover,
 .chat-minimap-list > button.hovered { border-color:transparent; background:rgba(255,255,255,.06); }
-.chat-minimap-list > button.current { border-color:transparent; background:rgba(76,217,100,.1); }
+.chat-minimap-list > button.current { border-color:transparent; background:transparent; }
 .chat-minimap-list > button:hover .chat-minimap-message strong,
 .chat-minimap-list > button.hovered .chat-minimap-message strong { color:#f2f2f2; }
 .chat-minimap-list > button.current .chat-minimap-message strong { color:#4cd964; }

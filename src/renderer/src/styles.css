@@ -4459,7 +4459,7 @@ kbd {
 
 .chat-minimap-list > button.current {
   border-color: transparent;
-  background: rgba(76, 217, 100, 0.1);
+  background: transparent;
 }
 
 .chat-minimap-number {
@@ -8158,7 +8158,7 @@ div.agent-command-terminal pre {
 
 .chat-minimap-list > button.current {
   border-color: transparent;
-  background: rgba(76, 217, 100, 0.1);
+  background: transparent;
 }
 
 .message-body blockquote {
