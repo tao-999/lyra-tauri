@@ -96,7 +96,7 @@ button:disabled {
 
 .app-shell {
   display: grid;
-  grid-template-rows: 38px minmax(0, 1fr) 24px;
+  grid-template-rows: 38px minmax(0, 1fr);
   width: 100%;
   height: 100%;
   background: var(--bg);
@@ -7242,7 +7242,7 @@ div.agent-command-terminal pre {
 
 /* macOS visual language --------------------------------------------------- */
 .app-shell {
-  grid-template-rows: 44px minmax(0, 1fr) 22px;
+  grid-template-rows: 44px minmax(0, 1fr);
   background:
     radial-gradient(circle at 82% -20%, rgba(10, 132, 255, 0.08), transparent 32%),
     linear-gradient(180deg, #15161a 0%, #0f1013 100%);
@@ -7818,7 +7818,7 @@ div.agent-command-terminal pre {
 
 /* macOS window architecture ---------------------------------------------- */
 .app-shell {
-  grid-template-rows: 52px minmax(0, 1fr) 22px;
+  grid-template-rows: 52px minmax(0, 1fr);
   background: #0f1012;
 }
 
