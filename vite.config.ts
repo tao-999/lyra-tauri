@@ -28,8 +28,7 @@ export default defineConfig({
       output: {
         // Monaco 体积大，单独分包避免主 bundle 过大拖慢首屏。
         manualChunks: {
-          monaco: ['monaco-editor'],
-          three: ['three']
+          monaco: ['monaco-editor']
         }
       }
     }
