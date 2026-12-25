@@ -1980,7 +1980,6 @@ export function ChatPanel(): React.JSX.Element {
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([])
   const [modelOnline, setModelOnline] = useState<Record<string, boolean>>({})
   const [actionNotice, setActionNotice] = useState('')
-  const [restartingAfterLoopStop, setRestartingAfterLoopStop] = useState(false)
   const [showSessions, setShowSessions] = useState(false)
   const [showSkills, setShowSkills] = useState(false)
   const [skillMenuPosition, setSkillMenuPosition] = useState<{
@@ -2872,28 +2871,6 @@ export function ChatPanel(): React.JSX.Element {
     setAgentApproval(requestId, null)
   }
 
-  const stopLoopAndRetry = async (): Promise<void> => {
-    if (!activePending || restartingAfterLoopStop || !conversation) return
-    setRestartingAfterLoopStop(true)
-    try {
-      const accepted = (
-        await Promise.all(
-          conversationPendings
-            .filter(([, pending]) => pending.kind === 'agent')
-            .map(([id]) => window.localAgent.agent.interruptRepetition(id)),
-        )
-      ).every(Boolean)
-      setActionNotice(
-        accepted
-          ? '已手动截断当前输出，将在本会话原地继续'
-          : '当前生成已结束，无需截断'
-      )
-    } catch (error) {
-      setActionNotice(error instanceof Error ? error.message : String(error))
-    } finally {
-      window.setTimeout(() => setRestartingAfterLoopStop(false), 500)
-    }
-  }
 
   const resolveApproval = useCallback(
     async (approved: boolean): Promise<void> => {
@@ -3573,18 +3550,6 @@ export function ChatPanel(): React.JSX.Element {
                   ? activeFilePath.split(/[\\/]/).pop()
                   : ''}
               </button>
-              {running && !contextCompacting && (
-                <button
-                  type="button"
-                  className="composer-tool loop-stop-retry"
-                  onClick={() => void stopLoopAndRetry()}
-                  disabled={restartingAfterLoopStop}
-                  title="手动截断当前输出，并在本会话原地继续"
-                >
-                  <RotateCcw size={14} />
-                  {restartingAfterLoopStop ? '截断中' : '终止重发'}
-                </button>
-              )}
             <span className="agent-scope">
               <FilePlus2 size={13} />
               {workspaceRoot ? `CWD：${workspaceRoot.split(/[\\/]/).pop()}` : '未设置 CWD'}

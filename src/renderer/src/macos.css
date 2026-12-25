@@ -166,12 +166,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .markdown-preview blockquote, .message-body blockquote { border-left-color:var(--mac-blue); background:rgba(10,132,255,.085); }
 .markdown-preview :not(pre)>code, .message-body :not(pre)>code { border:1px solid rgba(255,255,255,.085); border-radius:5px; background:rgba(0,0,0,.28); color:#b9e3ff; }
 .markdown-code-block, .markdown-preview pre { border:1px solid rgba(255,255,255,.085); border-radius:11px; background:rgba(5,7,11,.72); box-shadow:inset 0 1px rgba(255,255,255,.035); }
-.composer-wrap { padding:10px 13px 12px; border-top:1px solid rgba(255,255,255,.055); background:rgba(27,29,36,.68); backdrop-filter:blur(34px) saturate(165%); }
+.composer-wrap { padding:10px 13px 12px; border-top:1px solid rgba(255,255,255,.055); background:#101010; backdrop-filter:none; }
 .composer-tools { padding:0 3px 7px; }
 .composer-tool { border-radius:7px; color:var(--mac-secondary); }
 .composer-tool:hover { background:transparent; color:#fff; }
 .composer-tool.active { background:transparent; color:#4cd964; }
-.composer { border:1px solid rgba(255,255,255,.13); border-radius:16px; background:rgba(48,52,63,.88); box-shadow:0 12px 32px rgba(0,0,0,.3),inset 0 1px rgba(255,255,255,.085); backdrop-filter:blur(38px) saturate(170%); }
+.composer { border:1px solid rgba(255,255,255,.13); border-radius:16px; background:#0b0b0b; box-shadow:0 12px 32px rgba(0,0,0,.3),inset 0 1px rgba(255,255,255,.085); backdrop-filter:blur(38px) saturate(170%); }
 .composer:focus-within, .composer-wrap.mode-agent .composer:focus-within { border-color:rgba(10,132,255,.82); box-shadow:0 0 0 3px rgba(10,132,255,.26),0 16px 36px rgba(0,0,0,.34); }
 input::placeholder, textarea::placeholder { color:rgba(235,235,245,.34); }
 .selection-chip, .attachment-chip, .image-attachment-chip, .cwd-badge { border-color:rgba(10,132,255,.22); border-radius:7px; background:rgba(10,132,255,.13); color:#8cc8ff; }
@@ -450,12 +450,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .context-ring-arc { stroke:#d2d2d2; }
 .scroll-to-bottom-button:hover { border-color:rgba(255,255,255,.18); background:#303030; color:#fff; }
 .composer-wrap { border-top-color:rgba(255,255,255,.055); background:#101010; backdrop-filter:none; }
-.composer { border-color:rgba(255,255,255,.11); background:#242424; box-shadow:0 10px 28px rgba(0,0,0,.32); backdrop-filter:none; }
+.composer { border-color:rgba(255,255,255,.11); background:#0b0b0b; box-shadow:0 10px 28px rgba(0,0,0,.32); backdrop-filter:none; }
 .composer:focus-within, .composer-wrap.mode-agent .composer:focus-within { border-color:rgba(255,255,255,.34); box-shadow:0 0 0 2px rgba(255,255,255,.09),0 12px 30px rgba(0,0,0,.36); }
 .composer-wrap.dragging { box-shadow:inset 0 0 0 2px rgba(255,255,255,.22); }
 .composer-wrap.mode-chat .composer,
 .composer-wrap.mode-agent .composer,
-.composer-wrap.mode-image .composer { border-color:rgba(255,255,255,.11); background:#242424; box-shadow:0 10px 28px rgba(0,0,0,.32); }
+.composer-wrap.mode-image .composer { border-color:rgba(255,255,255,.11); background:#0b0b0b; box-shadow:0 10px 28px rgba(0,0,0,.32); }
 .composer-wrap.mode-chat .composer:focus-within,
 .composer-wrap.mode-agent .composer:focus-within,
 .composer-wrap.mode-image .composer:focus-within { border-color:rgba(255,255,255,.34); box-shadow:0 0 0 2px rgba(255,255,255,.09),0 12px 30px rgba(0,0,0,.36); }

@@ -202,7 +202,7 @@ pub fn tool_definitions(names: &[String]) -> Value {
                 "type": "function",
                 "function": {
                     "name": "find_path",
-                    "description": "Finds workspace paths by file-name glob without reading file contents. pattern is required, for example \"**/*.ts\", \"src/**/*.md\" or a bare \"*.txt\" (a pattern without a slash matches at any depth). Use grep instead once you know a content keyword.",
+                    "description": "Finds workspace paths by file-name glob without reading file contents. pattern is required, for example \"**/*.ts\", \"src/**/*.md\" or a bare \"*.txt\" (a pattern without a slash matches at any depth). The search never leaves the workspace root: files elsewhere (for example %TEMP% or the Desktop) are invisible unless you pass path pointing at an outside directory you may access. A zero-hit result is a successful search that found nothing inside the workspace, not an error. Use grep instead once you know a content keyword.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -712,6 +712,10 @@ fn tool_find_path(root: &str, args: &Value) -> Result<String, String> {
             }
         }
     }
+    // 0 命中返回空串时，模型分不清「查了没有」和「出错没输出」——给出显式回执。
+    if matches.is_empty() {
+        return Ok("(无匹配：工作区内没有命中该 glob 的路径；目标可能在工作区之外)".to_string());
+    }
     let mut output = truncate(&matches.join("\n"));
     if truncated {
         output.push_str("\n\n[hint] 结果已达上限或被截断；请收窄 glob 或用 path 限定子目录。");
@@ -1154,11 +1158,9 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    // 临时 bat 已交给 cmd 读取，spawn 后即可删除（cmd /C bat 是先整体读入再执行）。
-    #[cfg(windows)]
-    if let Some(path) = &bat_cleanup {
-        let _ = std::fs::remove_file(path);
-    }
+    // 临时 bat 绝不能在 spawn 后立即删：cmd 拿到路径后是边执行边按偏移重读 bat 的，
+    // spawn 返回时它可能还没打开文件——实测「spawn 即删」30/30 全部
+    // 「'...bat' 不是内部或外部命令」竞态。清理挪到子进程退出之后（见函数尾部）。
     let start = std::time::Instant::now();
 
     // 流式读取 stdout/stderr（对齐 Electron 版 spawn + 逐行读）：逐行解码、
@@ -1269,6 +1271,12 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     }
     if stdout.trim().is_empty() && stderr.trim().is_empty() {
         text.push_str("\n(无输出)");
+    }
+    // cmd 已退出，此刻删除临时 bat 才是安全的（让位提前返回的路径命令还在跑，
+    // 删不掉也不该删，残file交给系统 Temp 清理）。
+    #[cfg(windows)]
+    if let Some(path) = &bat_cleanup {
+        let _ = std::fs::remove_file(path);
     }
     Ok(truncate(&text))
 }
@@ -2379,13 +2387,15 @@ pub fn tools_for_permission(mode: &str) -> Vec<&'static str> {
         "no-access" => vec!["search_web", "fetch"],
         "read-only" => vec!["read_file", "list_directory", "find_path", "grep", "search_web", "fetch", "diagnostics"],
         // 对齐 Electron 版：全量注册，terminal 在 manual 档靠审批拦截、auto 档含删除时拦截。
+        // list_directory / find_path 已从有 terminal 的档位摘除（2026-12 决策）：
+        // 列目录/找文件让模型用 terminal（dir / where / rg --files）顺手做，
+        // 少两个专职工具、少一层 schema；read-only 档没有 terminal（命令可写盘，
+        // 放进来就是只读保证的漏洞），探索只能靠这两个工具，必须保留。
         "read-write-manual" | "read-write-auto" => {
-            vec!["read_file", "list_directory", "find_path", "grep", "search_web", "fetch", "diagnostics", "write_file", "edit_file", "terminal"]
+            vec!["read_file", "grep", "search_web", "fetch", "diagnostics", "write_file", "edit_file", "terminal"]
         }
         _ => vec![
             "read_file",
-            "list_directory",
-            "find_path",
             "grep",
             "search_web",
             "fetch",

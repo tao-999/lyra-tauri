@@ -1486,13 +1486,6 @@ div.markdown-code-block > pre {
   color: #4cd964;
 }
 
-.composer-tool.loop-stop-retry {
-  color: #ffb4ad;
-}
-
-.composer-tool.loop-stop-retry:hover:not(:disabled) {
-  color: #ffd1cc;
-}
 
 .agent-scope {
   margin-left: auto;
@@ -1882,10 +1875,10 @@ textarea::placeholder {
 .prompt-create textarea,
 .mcp-tool textarea {
   width: 100%;
-  border: 1px solid #2a3240;
+  border: 1px solid #333333;
   border-radius: 7px;
   outline: 0;
-  background: #0e1219;
+  background: #0b0b0b;
   color: #dfe3eb;
   font-size: 12px;
   font-weight: 400;
@@ -5813,9 +5806,26 @@ div.agent-command-terminal pre {
   line-height: 1.5;
 }
 
+.settings-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
 .instructions-editor {
   width: 100%;
   resize: vertical;
+  /* 此前没有任何背景规则命中它（深色样式全挂在 .field-label textarea 选择器组上，
+     而这个框不在 .field-label 里），浏览器默认灰底直接露出。与其余输入框同款式。 */
+  border: 1px solid #333333;
+  border-radius: 7px;
+  outline: 0;
+  background: #0b0b0b;
+  color: #dfe3eb;
+  font-size: 12px;
+  font-weight: 400;
+  padding: 8px 9px;
+  line-height: 1.5;
 }
 
 /* Global model sampling parameters */
@@ -8227,6 +8237,10 @@ div.agent-command-terminal pre {
 [data-streamdown='table-wrapper'] > div {
   border: 1px solid var(--line);
   border-radius: 8px;
+  /* Streamdown 在滚动容器上写内联 max-height:300px，内滚靠 Tailwind 的
+     overflow-auto 类；本应用不打包 Tailwind，缺了 overflow 时限高不裁切，
+     长表格直接溢出盖住后续正文（实测 547px 表压 300px 盒，重叠 ~250px）。 */
+  overflow: auto;
 }
 
 [data-streamdown='table'] {

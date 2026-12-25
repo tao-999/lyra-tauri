@@ -1046,22 +1046,24 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               </p>
             </div>
           </div>
-          <SettingsNumberField
-            label="最小读取行数（例如 1000，0 = 不扩展）"
-            value={readMinimumLines}
-            min={0}
-            step={100}
-            placeholder="例如：1000"
-            onChange={setReadMinimumLines}
-          />
-          <SettingsNumberField
-            label="grep 上下文行数（每条命中上下各 N 行，默认 1）"
-            value={grepContextLines}
-            min={0}
-            step={5}
-            placeholder="例如：10"
-            onChange={setGrepContextLines}
-          />
+          <div className="settings-field-row">
+            <SettingsNumberField
+              label="最小读取行数（例如 1000，0 = 不扩展）"
+              value={readMinimumLines}
+              min={0}
+              step={100}
+              placeholder="例如：1000"
+              onChange={setReadMinimumLines}
+            />
+            <SettingsNumberField
+              label="grep 上下文行数（每条命中上下各 N 行，默认 1）"
+              value={grepContextLines}
+              min={0}
+              step={5}
+              placeholder="例如：10"
+              onChange={setGrepContextLines}
+            />
+          </div>
         </div>
 
         <div className="settings-group">

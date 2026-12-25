@@ -1550,6 +1550,21 @@ pub async fn stream_chat_completion(
             }
             updated
         })
+        .map(|message| {
+            // images 键必须折叠进 content parts：OpenAI 兼容服务端只认 content 数组里的
+            // image_url 部件，消息顶层的 images 会被静默丢弃——此前 current_task 消息
+            // 带着裸 images 键直达请求体，本轮图片附件从未真正到达模型。
+            if message.get("role").and_then(Value::as_str) == Some("user")
+                && message
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .map(|items| !items.is_empty())
+                    .unwrap_or(false)
+            {
+                return context_message_to_llm(&message);
+            }
+            message
+        })
         .collect();
 
     let mut body = Map::new();

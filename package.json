@@ -2,17 +2,16 @@
   "name": "lyra-tauri",
   "productName": "Lyra",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Lyra｜你的本地 AI 伙伴（Tauri 版）",
   "type": "module",
   "scripts": {
-    "dev": "npm run build:boot && tauri dev",
+    "dev": "tauri dev",
     "dev:web": "vite",
-    "build:boot": "esbuild src/renderer/src/boot-scene.ts --bundle --format=esm --minify --outfile=src/renderer/public/boot-scene.global.js",
-    "build": "npm run typecheck && npm run build:boot && vite build",
+    "build": "npm run typecheck && vite build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
-    "dist": "npm run build:boot && tauri build"
+    "dist": "tauri build"
   },
   "dependencies": {
     "@streamdown/cjk": "^1.0.8",
@@ -28,7 +27,6 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^5.2.0",
     "@vscode/ripgrep": "^1.18.0",
     "@xterm/addon-fit": "^0.11.0",
@@ -45,7 +43,6 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "three": "^0.187.0",
     "typescript": "^6.0.3",
     "vite": "^7.3.6",
     "zustand": "^5.0.14"
