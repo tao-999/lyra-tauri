@@ -4381,11 +4381,7 @@ kbd {
   background: rgba(255, 255, 255, 0.24);
 }
 
-.chat-minimap-markers > button.current {
-  width: 18px;
-  background: #4cd964;
-  box-shadow: 0 0 8px rgba(76, 217, 100, 0.55);
-}
+/* 默认无激活高亮：current 与普通标记同貌，只有 hover 才有变长+提亮 */
 
 /* 弹框紧贴导轨；子选择器提特异性，压过主题层旧的灰底分组规则 */
 .chat-minimap .chat-minimap-panel {
