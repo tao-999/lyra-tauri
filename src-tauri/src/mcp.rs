@@ -626,6 +626,8 @@ fn spawn_stdio_child(
 ) -> Result<tokio::process::Child, std::io::Error> {
     let mut builder = tokio::process::Command::new(command);
     builder.args(args);
+    #[cfg(windows)]
+    crate::commands::no_console_window(&mut builder);
     for (key, value) in env {
         builder.env(key, value);
     }

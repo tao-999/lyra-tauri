@@ -41,7 +41,9 @@ pub async fn images_open(app: AppHandle, source: String) -> Result<bool, String>
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
+        let mut launcher = std::process::Command::new("cmd");
+        crate::commands::no_console_window_std(&mut launcher);
+        launcher
             .arg("/C")
             .arg(format!("\"{}\"", path.display()))
             .spawn()

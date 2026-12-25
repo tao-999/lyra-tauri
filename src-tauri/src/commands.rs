@@ -74,6 +74,20 @@ pub fn apply_command_environment(command: &mut tokio::process::Command) {
     }
 }
 
+/// CREATE_NO_WINDOW (0x08000000)：控制台子进程在 Windows 不闪黑窗。
+/// Tauri 主进程是 GUI 程序（无自己的控制台），不加此标志时每次 spawn
+/// cmd/node 等控制台程序都会短暂弹出一个控制台窗口再消失。
+#[cfg(windows)]
+pub fn no_console_window(builder: &mut tokio::process::Command) {
+    builder.creation_flags(0x08000000);
+}
+
+#[cfg(windows)]
+pub fn no_console_window_std(builder: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    builder.creation_flags(0x08000000);
+}
+
 /// Windows 下用 cmd /C 执行命令串，与 Electron 版 shellEnvironment 行为一致。
 fn spawn_command(command: &str, cwd: &str) -> Result<tokio::process::Child, String> {
     #[cfg(windows)]
@@ -88,6 +102,8 @@ fn spawn_command(command: &str, cwd: &str) -> Result<tokio::process::Child, Stri
     {
         builder.arg("-c").arg(command);
     }
+    #[cfg(windows)]
+    no_console_window(&mut builder);
     builder
         .current_dir(cwd)
         .stdout(Stdio::piped())
@@ -270,15 +286,17 @@ pub async fn code_run(request: Value) -> Result<Value, String> {
     } else {
         cwd
     };
-    let mut child = tokio::process::Command::new(program)
+    let mut builder = tokio::process::Command::new(program);
+    builder
         .args(&args)
         .current_dir(&working_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| error.to_string())?;
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    no_console_window(&mut builder);
+    let mut child = builder.spawn().map_err(|error| error.to_string())?;
 
     // 代码经 stdin 喂入后关闭写端（与 Electron 版 child.stdin.end(code + suffix) 一致）。
     if let Some(mut stdin) = child.stdin.take() {

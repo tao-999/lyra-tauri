@@ -1131,6 +1131,9 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     // cmd 逐行读取，中文模式与路径都按 65001 正确解码（实测 bat 方式命中、
     // 单串方式 Cannot open）。非 Windows 维持 `sh -c` 原样。
     let mut command = tokio::process::Command::new("cmd");
+    // CREATE_NO_WINDOW：不加时每次 AI 调 terminal 都会闪一下 cmd 黑窗。
+    #[cfg(windows)]
+    crate::commands::no_console_window(&mut command);
     #[cfg(windows)]
     let bat_cleanup: Option<PathBuf> = {
         let mut path = std::env::temp_dir();
@@ -2108,6 +2111,8 @@ async fn tool_diagnostics(root: &str, relative_path: &str) -> Result<String, Str
         .unwrap_or_default());
     };
     let mut command = tokio::process::Command::new("node");
+    #[cfg(windows)]
+    crate::commands::no_console_window(&mut command);
     command.arg(&cli).arg("--pretty").arg("false").current_dir(&root_path);
     if !relative_path.is_empty() {
         // 单文件诊断：路径不得越出工作区（对齐 resolveSecurelyInWorkspace）。

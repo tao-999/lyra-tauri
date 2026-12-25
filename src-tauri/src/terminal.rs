@@ -51,7 +51,9 @@ fn terminal_shell_spec() -> (String, Vec<String>) {
     #[cfg(windows)]
     {
         let available = |command: &str| {
-            std::process::Command::new("where.exe")
+            let mut probe = std::process::Command::new("where.exe");
+            crate::commands::no_console_window_std(&mut probe);
+            probe
                 .arg(command)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

@@ -478,6 +478,8 @@ async fn search_with_ripgrep(
     context_lines: usize,
 ) -> Result<Vec<Value>, String> {
     let mut command = tokio::process::Command::new(rg);
+    #[cfg(windows)]
+    crate::commands::no_console_window(&mut command);
     command
         .arg("--json")
         .arg("--color=never")
@@ -865,7 +867,9 @@ pub fn files_open_external(file_path: String) -> Result<bool, String> {
     let path = PathBuf::from(&file_path);
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
+        let mut launcher = std::process::Command::new("cmd");
+        crate::commands::no_console_window_std(&mut launcher);
+        launcher
             .arg("/C")
             .arg(format!("\"{}\"", path.display()))
             .spawn()
