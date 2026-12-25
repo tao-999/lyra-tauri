@@ -2,7 +2,7 @@
   "name": "lyra-tauri",
   "productName": "Lyra",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Lyra｜你的本地 AI 伙伴（Tauri 版）",
   "type": "module",
   "scripts": {
@@ -19,6 +19,7 @@
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "@tauri-apps/plugin-opener": "^2.5.0",
+    "ansi-to-react": "^6.2.6",
     "streamdown": "^2.8.4"
   },
   "devDependencies": {

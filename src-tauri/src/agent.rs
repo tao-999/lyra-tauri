@@ -1746,7 +1746,7 @@ async fn run_agent(
                 for background_output in background_outputs {
                     messages.push(json!({
                         "role": "user",
-                        "content": format!("<background_command_output>\n{background_output}\n</background_command_output>")
+                        "content": format!("<background_command_output>\n{}\n</background_command_output>", crate::tools::strip_ansi(&background_output))
                     }));
                 }
             }
@@ -1786,6 +1786,10 @@ async fn run_agent(
             // grep 无 include_pattern 时并入会话历史归档检索（对齐 agent.ts ~2769-2776）。
             // historyEnabled=false 时归档为空，不并入。
             let mut model_content = content.clone();
+            // terminal 结果带 ANSI 颜色码供 UI 渲染彩色终端；模型侧收干净文本。
+            if name == "terminal" {
+                model_content = crate::tools::strip_ansi(&model_content);
+            }
             if history_enabled
                 && ok
                 && name == "grep"

@@ -660,7 +660,8 @@ fn search_fallback(root: &Path, query: &str, include_pattern: Option<&str>) -> V
         .filter_entry(|entry| {
             entry.depth() == 0
                 || ![
-                    ".git", "node_modules", "out", "release", "dist", "build", ".next", ".cache", ".idea"
+                    ".git", "node_modules", "out", "release", "dist", "build", ".next", ".cache", ".idea",
+                    "target", "gen"
                 ]
                 .contains(&entry.file_name().to_string_lossy().as_ref())
         });

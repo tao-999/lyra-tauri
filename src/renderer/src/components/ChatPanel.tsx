@@ -49,6 +49,7 @@ import {
   X
 } from 'lucide-react'
 import { Streamdown } from 'streamdown'
+import Ansi from 'ansi-to-react'
 import { cjk } from '@streamdown/cjk'
 import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso'
 import rehypeHighlight from 'rehype-highlight'
@@ -896,14 +897,20 @@ const AgentStepBlock = memo(function AgentStepBlock({
             {open &&
               (block.toolName === 'terminal' ? (
                 <div className="agent-command-terminal" role="region" aria-label="命令运行过程">
-                  <div className="agent-command-line">
-                    <span aria-hidden="true">$</span>
-                    <code>{block.command || block.detail || title}</code>
+                  <div className="agent-command-terminal-bar">
+                    <span className="terminal-lights" aria-hidden="true"><i /><i /><i /></span>
+                    <strong>终端</strong>
                   </div>
-                  <pre className={block.status === 'error' ? 'stderr' : undefined}>
-                    {block.output || (block.status === 'running' ? '等待进程输出…' : block.detail || '')}
-                    {block.status === 'running' && <i className="agent-command-cursor" aria-hidden="true" />}
-                  </pre>
+                  <div className="agent-command-terminal-body">
+                    <div className="agent-command-line">
+                      <span aria-hidden="true">$</span>
+                      <code>{block.command || block.detail || title}</code>
+                    </div>
+                    <pre className={block.status === 'error' ? 'stderr' : undefined}>
+                      <Ansi>{block.output || (block.status === 'running' ? '等待进程输出…' : block.detail || '')}</Ansi>
+                      {block.status === 'running' && <i className="agent-command-cursor" aria-hidden="true" />}
+                    </pre>
+                  </div>
                 </div>
               ) : block.detail ? (
                 <div className="agent-step-detail">{block.detail}</div>

@@ -871,13 +871,8 @@ async fn tool_grep(root: &str, args: &Value, context_lines: usize) -> Result<Str
     Ok(truncate(&output))
 }
 
-/// 把一段终端文本收拾成可读纯文本（对齐 terminal-encoding.ts sanitizeTerminalText）：
-/// 统一换行、去 ANSI 转义序列、去 C0 控制符（保留 \t \n \r）。
-fn sanitize_terminal_text(value: &str) -> String {
-    if value.is_empty() {
-        return value.to_string();
-    }
-    // ANSI：CSI / OSC / DCS·SOS·PM·APC / Fe 四支，顺序不可调换；载荷设上限防回溯爆炸。
+/// 去 ANSI 转义序列（CSI / OSC / DCS·SOS·PM·APC / Fe 四支，顺序不可调换；载荷设上限防回溯爆炸）。
+pub fn strip_ansi(value: &str) -> String {
     static ANSI: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let ansi = ANSI.get_or_init(|| {
         regex::Regex::new(
@@ -885,13 +880,35 @@ fn sanitize_terminal_text(value: &str) -> String {
         )
         .unwrap()
     });
+    ansi.replace_all(value, "").to_string()
+}
+
+/// 把一段终端文本收拾成可读纯文本（对齐 terminal-encoding.ts sanitizeTerminalText）：
+/// 统一换行、去 ANSI 转义序列、去 C0 控制符（保留 \t \n \r）。
+fn sanitize_terminal_text(value: &str) -> String {
+    if value.is_empty() {
+        return value.to_string();
+    }
     // 除 \t(09)、\n(0A)、\r(0D) 之外的 C0 控制符与 DEL。
     static CONTROL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let control = CONTROL.get_or_init(|| {
         regex::Regex::new(r"[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1f}\u{7f}]").unwrap()
     });
     let unified = value.replace("\r\n", "\n");
-    control.replace_all(&ansi.replace_all(&unified, ""), "").to_string()
+    control.replace_all(&strip_ansi(&unified), "").to_string()
+}
+
+/// 保留 ANSI 颜色码（供 UI 渲染彩色终端）：只去 ESC(0x1b) 以外的 C0 控制符，
+/// `\u{1b}[32m` 这类转义序列原样保留，前端用 ansi-to-react 渲染成颜色。
+fn sanitize_terminal_text_keep_ansi(value: &str) -> String {
+    if value.is_empty() {
+        return value.to_string();
+    }
+    static CONTROL_KEEP_ESC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let control = CONTROL_KEEP_ESC.get_or_init(|| {
+        regex::Regex::new(r"[\u{0}-\u{8}\u{b}\u{c}\u{e}-\u{1a}\u{1c}-\u{1f}\u{7f}]").unwrap()
+    });
+    control.replace_all(&value.replace("\r\n", "\n"), "").to_string()
 }
 
 /// UTF-16LE 判定（对齐 terminal-encoding.ts looksLikeUtf16Le）：带 BOM 直接认定；
@@ -920,7 +937,7 @@ fn looks_like_utf16_le(bytes: &[u8]) -> bool {
 /// 命令输出解码（对齐 terminal-encoding.ts TerminalOutputDecoder）：
 /// UTF-16LE 锁定判定 → 否则按 0x0A 切行逐行解（UTF-8 严格 → GBK 回退，
 /// 混合流各归各位）→ 统一去 ANSI 与控制符。
-fn decode_output_bytes(bytes: &[u8]) -> String {
+fn decode_output_bytes(bytes: &[u8], keep_ansi: bool) -> String {
     if looks_like_utf16_le(bytes) {
         let mut payload = bytes;
         if payload.len() >= 2 && payload[0] == 0xff && payload[1] == 0xfe {
@@ -931,7 +948,12 @@ fn decode_output_bytes(bytes: &[u8]) -> String {
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         let decoded: String = String::from_utf16_lossy(&units);
-        return sanitize_terminal_text(decoded.trim_start_matches('\u{feff}'));
+        let trimmed = decoded.trim_start_matches('\u{feff}');
+        return if keep_ansi {
+            sanitize_terminal_text_keep_ansi(trimmed)
+        } else {
+            sanitize_terminal_text(trimmed)
+        };
     }
     // 按 0x0A 切行（含换行符本身），逐行先试严格 UTF-8、失败回退 GBK。
     let mut decoded = String::with_capacity(bytes.len());
@@ -960,7 +982,11 @@ fn decode_output_bytes(bytes: &[u8]) -> String {
             }
         }
     }
-    sanitize_terminal_text(&decoded)
+    if keep_ansi {
+        sanitize_terminal_text_keep_ansi(&decoded)
+    } else {
+        sanitize_terminal_text(&decoded)
+    }
 }
 
 // ── 工具结果预算与改动统计（对齐 agent-workflow.ts）───────────────────────
@@ -1250,8 +1276,9 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
         .and_then(|result| result.ok())
         .unwrap_or_default();
 
-    stdout_text = decode_output_bytes(&stdout_buf);
-    stderr_text = decode_output_bytes(&stderr_buf);
+    // keep_ansi=true：UI 侧保留颜色码渲染彩色终端；模型侧在 agent.rs 统一 strip。
+    stdout_text = decode_output_bytes(&stdout_buf, true);
+    stderr_text = decode_output_bytes(&stderr_buf, true);
 
     // 实时进度发射：整段输出作为一帧（渲染层按行追加，48ms 合并窗口）。
     {
@@ -1265,7 +1292,13 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
 
     let stdout = truncate_output_by_lines(&stdout_text, head_lines, tail_lines);
     let stderr = truncate_output_by_lines(&stderr_text, head_lines, tail_lines);
-    let mut text = format!("退出码 {}", status.code().unwrap_or(-1));
+    let exit_code = status.code().unwrap_or(-1);
+    // 退出码行着色：成功绿、失败红（ANSI 由前端 ansi-to-react 渲染，模型侧已 strip）。
+    let mut text = if exit_code == 0 {
+        format!("\u{1b}[32m退出码 {exit_code}\u{1b}[0m")
+    } else {
+        format!("\u{1b}[31m退出码 {exit_code}\u{1b}[0m")
+    };
     if !stdout.trim().is_empty() {
         text.push_str(&format!("\n--- stdout ---\n{stdout}"));
     }

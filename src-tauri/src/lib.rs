@@ -33,11 +33,16 @@ fn handle_local_file(uri: &str) -> Result<Vec<u8>, String> {
 // —— 启动 ——
 
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(
-            tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_opener::init());
+
+    // 单例锁按应用标识符（com.lyra.app）识别：dev 构建与生产构建同标识，
+    // 生产在跑时 dev 会被当成“第二实例”直接退出。仅 release 启用单例锁，
+    // dev 构建可与生产并存。
+    #[cfg(not(debug_assertions))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
                 // 第二实例携带的路径转交主实例：文件路径进待取队列并推送事件。
                 let paths: Vec<String> = argv
                     .iter()
@@ -52,9 +57,11 @@ pub fn run() {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.pending_open_paths.lock().unwrap().extend(paths.iter().cloned());
                 }
-                state::emit_event(app, "app:openPaths", json!(paths));
-            }),
-        )
+            state::emit_event(app, "app:openPaths", json!(paths));
+        }));
+    }
+
+    builder
         .register_uri_scheme_protocol("local-file", |_app, request| {
             let uri = request.uri().to_string();
             match handle_local_file(&uri) {

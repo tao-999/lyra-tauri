@@ -579,6 +579,11 @@ function IndependentFileEditor({
       }}
       options={{
         automaticLayout: false,
+        // Monaco 默认不继承应用字体栈：内置默认是纯西文等宽栈，中文会落到
+        // 系统等宽 CJK 回退（宋体观感），与界面其他部分的雅黑不一致。
+        // 显式指定：西文/代码走等宽，中文走与应用一致的无衬线。
+        fontFamily:
+          '"Cascadia Code", "JetBrains Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", monospace',
         unicodeHighlight: {
           ambiguousCharacters: false,
           invisibleCharacters: false,
