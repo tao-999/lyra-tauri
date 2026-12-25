@@ -3558,7 +3558,7 @@ kbd {
   gap: 2px;
   padding: 0 7px;
   border-top: 1px solid var(--line);
-  background: #0d1118;
+  background: #0b0b0b;
 }
 
 .workspace-bottom-panel-bar > button {
