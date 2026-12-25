@@ -4339,6 +4339,8 @@ kbd {
   height: 100%;
   flex-direction: column;
   align-items: flex-start;
+  /* 标记少时在导轨内垂直居中(safe: 超出时退回顶部可滚动) */
+  justify-content: safe center;
   gap: 8px;
   overflow-x: visible;
   overflow-y: auto;
