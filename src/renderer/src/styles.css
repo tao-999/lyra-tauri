@@ -4460,7 +4460,7 @@ kbd {
 }
 
 .chat-minimap-list > button.current {
-  border-color: rgba(76, 217, 100, 0.22);
+  border-color: transparent;
   background: rgba(76, 217, 100, 0.1);
 }
 
@@ -8159,7 +8159,7 @@ div.agent-command-terminal pre {
 }
 
 .chat-minimap-list > button.current {
-  border-color: rgba(76, 217, 100, 0.22);
+  border-color: transparent;
   background: rgba(76, 217, 100, 0.1);
 }
 
