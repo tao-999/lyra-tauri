@@ -37,6 +37,8 @@ pub struct AppState {
     pub stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// 重复打断闩锁：interrupt-repetition 置位，流式循环消费。
     pub repetition_interrupts: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// 重复打断的检测详情（给模型看「哪里错了」）：回调写入，收尾重发时消费。
+    pub repetition_notes: Arc<Mutex<HashMap<String, String>>>,
     /// 引导打断闩锁：agent:guide 置位，流式循环在每次迭代顶部消费——
     /// 用户运行中补充消息到达时立即打断当前生成，注入补充后原地重发。
     pub guidance_interrupts: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
@@ -65,6 +67,7 @@ impl AppState {
             pending_open_paths: Arc::new(Mutex::new(Vec::new())),
             stop_flags: Arc::new(Mutex::new(HashMap::new())),
             repetition_interrupts: Arc::new(Mutex::new(HashMap::new())),
+            repetition_notes: Arc::new(Mutex::new(HashMap::new())),
             guidance_interrupts: Arc::new(Mutex::new(HashMap::new())),
             guidance_queues: Arc::new(Mutex::new(HashMap::new())),
             approval_senders: Arc::new(Mutex::new(HashMap::new())),
@@ -108,9 +111,23 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    /// 写入重复打断的检测详情（检测回调侧调用）；覆盖旧详情。
+    pub fn note_repetition(&self, request_id: &str, detail: String) {
+        self.repetition_notes
+            .lock()
+            .unwrap()
+            .insert(request_id.to_string(), detail);
+    }
+
+    /// 消费检测详情（与 take_repetition 配对使用）。
+    pub fn take_repetition_note(&self, request_id: &str) -> Option<String> {
+        self.repetition_notes.lock().unwrap().remove(request_id)
+    }
+
     pub fn clear_stop_flag(&self, request_id: &str) {
         self.stop_flags.lock().unwrap().remove(request_id);
         self.repetition_interrupts.lock().unwrap().remove(request_id);
+        self.repetition_notes.lock().unwrap().remove(request_id);
         self.guidance_interrupts.lock().unwrap().remove(request_id);
     }
 

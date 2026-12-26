@@ -102,15 +102,18 @@ const PERIOD_RECENT_CHARS: usize = 6000;
 /// Jaccard 被拉低到阈值以下，实测漏检。
 const SEMANTIC_SEGMENT_CHARS: usize = 1200;
 const SEMANTIC_MAX_SEGMENTS: usize = 10;
-const SEMANTIC_MIN_SEGMENTS: usize = 4;
-/// 阈值经真实样本校准（54 段换词循环 vs 账本 6 轮真实思考，1200 字符段）：
-/// 循环 Jaccard 峰值 0.754；螺旋正常轮 0.653；其余正常 ≤0.465。
-/// 确认 = Jaccard ≥0.50 且包含度 ≥0.65（双条件：单看包含度分不开循环与
-/// 螺旋正常轮，正常轮的包含度也能到 0.68+，但 Jaccard 到不了 0.50）；
-/// 疑似 = Jaccard ≥0.45 单条件（只报状态不打断）。
+/// 首比较推迟到第 8 段（9600 字符 ≈ 2.4k token）：Qwen 轮内自我辩论
+/// （左右脑互博）典型 4~5 段就收束出结论，推迟首比较让它根本没机会被比；
+/// 真死循环（5k+ token 持续打转）必然越过 8 段，照样被抓。
+/// 生产校准（会话 6ed72069）：被误拦的 21 个轮次全部 4~5 段（J 0.44~0.70），
+/// 完成轮 b04/b10 J 峰 0.500/0.385——8 段 + 下述阈值下全部静默。
+const SEMANTIC_MIN_SEGMENTS: usize = 8;
+/// 阈值经生产样本校准：真循环可观察段对 (8,11) J=0.533/C=0.727 → 确认线
+/// 取其下（J≥0.52 且 C≥0.70），真循环 ~3.3k token 即被确认；自我辩论
+/// 完成轮 J 峰 0.500 在线下静默。疑似 = J≥0.45 单条件（只报状态不打断）。
 const SEMANTIC_WARN_THRESHOLD: f64 = 0.45;
-const SEMANTIC_JACCARD_THRESHOLD: f64 = 0.50;
-const SEMANTIC_CONTAINMENT_THRESHOLD: f64 = 0.65;
+const SEMANTIC_JACCARD_THRESHOLD: f64 = 0.52;
+const SEMANTIC_CONTAINMENT_THRESHOLD: f64 = 0.70;
 
 const EN_STOPWORDS: &[&str] = &[
     "the", "a", "an", "to", "of", "and", "or", "is", "are", "was", "were", "be", "been", "being",
@@ -658,6 +661,23 @@ mod tests {
         ) {
             analyze("LOOP", &text);
         }
+        // 生产会话被拦截/完成轮次的思考块（带标签目录）。
+        let blocks_dir = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\prod_blocks";
+        if let Ok(entries) = std::fs::read_dir(blocks_dir) {
+            let mut files: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+            files.sort_by_key(|e| e.file_name());
+            for entry in files {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("txt") {
+                    continue;
+                }
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    if text.chars().count() >= 200 {
+                        analyze(&entry.file_name().to_string_lossy(), &text);
+                    }
+                }
+            }
+        }
         if let Ok(text) = std::fs::read_to_string(
             r"C:\Users\ADMIN\AppData\Roaming\com.lyra.app\state\ledgers\agent_842798d7-b80c-4978-a335-8876db820db9.json",
         ) {
@@ -713,6 +733,24 @@ mod tests {
             r"C:\Users\ADMIN\AppData\Local\hermes\attachments\pasted_content_2026-12-26_14-26-56-026_d15c71.txt",
         ) {
             report("LOOP", &text);
+        }
+        // 生产会话的思考块（caught/completed 标签目录）：验证新阈值下
+        // 自我辩论轮次静默、真循环仍被确认。
+        let blocks_dir = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\prod_blocks";
+        if let Ok(entries) = std::fs::read_dir(blocks_dir) {
+            let mut files: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+            files.sort_by_key(|e| e.file_name());
+            for entry in files {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("txt") {
+                    continue;
+                }
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    if text.chars().count() >= 200 {
+                        report(&entry.file_name().to_string_lossy(), &text);
+                    }
+                }
+            }
         }
         if let Ok(text) = std::fs::read_to_string(
             r"C:\Users\ADMIN\AppData\Roaming\com.lyra.app\state\ledgers\agent_842798d7-b80c-4978-a335-8876db820db9.json",

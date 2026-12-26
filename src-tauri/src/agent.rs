@@ -1455,7 +1455,8 @@ async fn run_agent(
     let mut context_window_slides = 0usize;
     // 实时占用≥85% 触发的「中断→压缩→重发」次数；超过 2 次不再中断，防压缩压不下去时无限循环。
     let mut compaction_interrupts = 0u32;
-    // 重复/语义循环打断后的「截断→收尾提示→重发」次数；上限 2，防 ping-pong。
+    // 重复/语义循环打断后的「截断→收尾提示→重发」次数；仅计数（状态展示用），
+    // 不设上限——一直重发直到模型给出结果或用户停止。
     let mut repetition_nudges = 0u32;
     // 跨轮工具调用死循环检测的上一轮签名（对齐 Electron 版 lastToolCallSignature）。
     let mut last_tool_call_signature: Option<String> = None;
@@ -1597,14 +1598,15 @@ async fn run_agent(
             // kind="semantic" 为换词打转式语义循环（逐字 n-gram 对其失明）。
             &mut move |detection: &crate::repetition::RepetitionDetection| {
                 let warning = detection.level == "warning";
-                if !warning {
-                    state_clone.repetition_flag(&repetition_id).store(true, Ordering::SeqCst);
-                }
                 let detail = if detection.kind == "semantic" {
-                    format!("远隔片段用词重合度 {:.0}%", detection.duplicate_ratio * 100.0)
+                    format!(
+                        "远隔思考片段用词重合度 {:.0}%、包含度 {:.0}%",
+                        detection.duplicate_ratio * 100.0,
+                        detection.repeated_coverage * 100.0
+                    )
                 } else if detection.period_tokens > 0 {
                     format!(
-                        "周期 {} token 的片段连续{}次逐字重复",
+                        "周期 {} token 的片段连续 {} 次逐字重复",
                         detection.period_tokens,
                         if warning { 2 } else { 3 }
                     )
@@ -1615,6 +1617,11 @@ async fn run_agent(
                         detection.repeated_coverage * 100.0
                     )
                 };
+                if !warning {
+                    state_clone.repetition_flag(&repetition_id).store(true, Ordering::SeqCst);
+                    // 检测详情随闩锁入库：收尾重发时告诉模型「哪里错了」。
+                    state_clone.note_repetition(&repetition_id, detail.clone());
+                }
                 let (title, content) = if warning {
                     (
                         "疑似循环 · 持续观察".to_string(),
@@ -1702,17 +1709,36 @@ async fn run_agent(
             }
             return Ok(tracker.visible_usage());
         }
-        // 流内重复检测命中：必须「截断 → 挂恢复快照 → 原地重发本轮」，不能直接结束任务。
-        // Electron 版在 agent.ts:4101-4134 就是 push 恢复快照 + continue；移植版此前只在
-        // 工具循环末尾 `take_repetition` 后 `return`，等于检测到重复就静默收工：既没重发，
-        // 也没把「被截断文本不作数」告知模型，任务就此停在半截。
-        // 放在工具调用之前：被截断的这一轮本来就没产出完整工具调用，不执行也不入账
-        //（对齐 Electron「被截断文本不作为有效结果」）。
+        // 流内循环检测命中：截断 → 告诉模型具体哪里错（检测详情）→ 原地重发。
+        // 此前两处各自消费闩锁：本处（无详情恢复快照）先消费，收尾处的 nudge
+        // 永远拿不到闩锁（生产会话 51851566 实测单条消息 21 次截断、模型
+        // 从不知道哪里错）。现合并为单点：带检测详情 + 严禁死循环指令，
+        // 不设上限——一直重发直到模型给出结果或用户停止。
+        // 放在工具调用之前：被截断的这一轮没产出完整工具调用，不执行也不入账。
         if state.take_repetition(&request_id) {
-            push_or_replace_recovery(
-                &mut messages,
-                "运行时状态快照：上一生成段因单模块高重复 n-gram 已被自动截断，本轮未产出有效结论。\n当前会话、用户目标、工具结果与文件状态未变化，被截断文本不作为有效结果。\n警告：禁止原样重复同一段输出；请换表述继续推进，或基于已有结果直接给出结论。".to_string(),
-            );
+            let note = state
+                .take_repetition_note(&request_id)
+                .unwrap_or_else(|| "未携带检测详情".to_string());
+            // 本轮部分输出写回账本（渲染层已展示它，账本不能缺）。
+            if !stream_result.content.is_empty() || !stream_result.reasoning.is_empty() {
+                let mut partial = json!({ "role": "assistant", "content": stream_result.content.clone() });
+                if !stream_result.reasoning.is_empty() {
+                    partial["reasoning_content"] = json!(stream_result.reasoning.clone());
+                }
+                messages.push(partial);
+            }
+            repetition_nudges += 1;
+            messages.push(json!({
+                "role": "user",
+                "content": format!(
+                    "<runtime_interruption>本轮生成被运行时截断：检测到死循环。\n检测详情：{note}\n你哪里错了：在同一段权衡/同一段落上反复打转，没有推进新信息。\n严禁死循环：下一轮禁止从头重新权衡、禁止复述已有思考、禁止逐字重复上一轮段落——直接选定一个方案执行，或基于已有结果给出最终回答。</runtime_interruption>"
+                )
+            }));
+            emit_agent_event(app, state, &request_id, json!({
+                "type": "status",
+                "title": format!("截断收尾 · 原地重发（第 {repetition_nudges} 次）"),
+                "content": format!("死循环已截断（{note}），注入收尾指令要求模型立即给出结果。")
+            }));
             continue;
         }
         // 用户补充消息打断生成：注入补充并原地重发本轮。先清闩锁再排空，
@@ -1776,30 +1802,8 @@ async fn run_agent(
                 }
                 messages.push(final_message);
             }
-            // 截断收尾：本轮被重复/语义循环检测打断且尚未给出答案时，注入收尾
-            // 提示原地重发（对齐压缩打断的重发模式），逼模型基于已有思考直接出
-            // 结果，禁止从头重新权衡；上限 2 次，仍打转则带着已有状态收尾。
-            if state.take_repetition(&request_id)
-                && repetition_nudges < 2
-                && stream_result.content.trim().is_empty()
-            {
-                repetition_nudges += 1;
-                let mut partial = json!({ "role": "assistant", "content": Value::Null });
-                if !stream_result.reasoning.is_empty() {
-                    partial["reasoning_content"] = json!(stream_result.reasoning);
-                }
-                messages.push(partial);
-                messages.push(json!({
-                    "role": "user",
-                    "content": "<runtime_interruption>本轮生成被运行时截断：检测到死循环（换词打转/重复输出），你尚未给出结果。禁止从头重新权衡、禁止复述已有思考——立即基于以上思考直接给出最终回答，或执行下一个动作。</runtime_interruption>"
-                }));
-                emit_agent_event(app, state, &request_id, json!({
-                    "type": "status",
-                    "title": format!("截断收尾 · 原地重发（{repetition_nudges}/2）"),
-                    "content": "死循环已截断，注入收尾提示要求模型立即给出结果。"
-                }));
-                continue;
-            }
+            // 循环截断的收尾重发已由上方单点处理（带检测详情 + 上限 2 次），
+            // 此处只剩正常收尾流程。
             // 最终回答前再消费一次引导队列：用户在收尾生成期间发的补充消息
             // 不能静默丢弃——注入后原地重发一轮，让模型带着补充继续。
             let guidance = drain_guidance(&state, &request_id);
