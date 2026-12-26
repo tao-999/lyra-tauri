@@ -1567,6 +1567,19 @@ div.markdown-code-block > pre {
   display: flex;
 }
 
+/* 桥接环与气泡之间 8px 死区：鼠标移向气泡时不会因离开两者 hover 范围而闪断。
+   伪元素继承 tip 的盒（absolute 子元素），透明但可命中，配合 tip 的
+   pointer-events:none——只有伪元素和按钮接收指针。 */
+.context-ring-tip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 12px;
+  pointer-events: auto;
+}
+
 .context-ring.compacting .context-ring-arc {
   animation: context-ring-compacting-pulse 1.1s ease-in-out infinite;
 }
