@@ -1178,6 +1178,9 @@ async fn run_agent(
             object.insert("content".into(), json!(system_prompt));
         }
         crate::llm::strip_stale_turn_boundaries(&mut ledger);
+        // 上轮若停在孤立 tool 结果（被停止在工具步骤），补 assistant 占位闭合协议；
+        // 不补的话部分模型会把这条占位语义照抄成自己的回复。
+        crate::llm::close_dangling_tool_turn(&mut ledger);
         ledger.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
         ledger.push(current_task_message);
         messages = ledger;

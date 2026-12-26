@@ -957,6 +957,19 @@ pub fn strip_stale_turn_boundaries(messages: &mut Vec<Value>) {
     }
 }
 
+/// 账本续用时若尾部停在孤立的 tool 结果（上轮在工具步骤处被停止），补一条 assistant
+/// 占位保证 tool_calls→tool 协议合法（对齐 Electron closeDanglingToolTurn）。
+/// 没有这一步时部分模型会把占位语义当成自己的任务照抄进回复——
+/// 「（上一轮在工具步骤处被停止，该任务已结束，等待新指令。）」就是这么泄漏的。
+pub fn close_dangling_tool_turn(messages: &mut Vec<Value>) {
+    if messages.last().and_then(Value::as_object).and_then(|m| m.get("role")).and_then(Value::as_str) == Some("tool") {
+        messages.push(json!({
+            "role": "assistant",
+            "content": "（上一轮在工具步骤处被停止，该任务已结束，等待新指令。）"
+        }));
+    }
+}
+
 /// 与 Electron 版 samplingBodyParams 等价：按字段下发采样参数，缺省即不发送。
 pub fn sampling_body_params(model: &Value) -> Value {
     let mut params = Map::new();
