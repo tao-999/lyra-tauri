@@ -1331,24 +1331,26 @@ function ContextRing({
         />
       </svg>
       <span className="context-ring-value">{percent}</span>
-      {onCompact && (
-        <button
-          type="button"
-          className="context-ring-compact"
-          title="手动压缩上下文"
-          aria-label="手动压缩上下文"
-          disabled={compacting}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            event.stopPropagation()
-            onCompact()
-          }}
-        >
-          <Minimize2 size={9} />
-        </button>
-      )}
       <span className="context-ring-tip" role="tooltip">
-        <strong>上下文占用 {percent}%{estimated ? '（估算）' : ''}</strong>
+        <span className="context-ring-tip-head">
+          <strong>上下文占用 {percent}%{estimated ? '（估算）' : ''}</strong>
+          {onCompact && (
+            <button
+              type="button"
+              className="context-ring-compact"
+              title="手动压缩上下文"
+              aria-label="手动压缩上下文"
+              disabled={compacting}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                onCompact()
+              }}
+            >
+              <Minimize2 size={10} />
+            </button>
+          )}
+        </span>
         {compacting && <span className="context-ring-compacting">正在整理上下文…</span>}
         <span>{estimated ? '≈' : ''}已用 {used.toLocaleString()} Token</span>
         <span>总量 {limit.toLocaleString()} Token（{Math.round(limit / 1024)}K）</span>

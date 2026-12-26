@@ -1571,27 +1571,28 @@ div.markdown-code-block > pre {
   animation: context-ring-compacting-pulse 1.1s ease-in-out infinite;
 }
 
-/* 手动压缩按钮：嵌在环右上角，常驻显示（不再依赖 hover 才挂载）；tip 不挡鼠标。 */
-.context-ring.has-compact {
-  width: 34px;
+/* 手动压缩按钮：嵌在 tip 气泡头部（标题行右侧），随气泡 hover 出现、可点击；
+   tip 本身 pointer-events:none，仅按钮恢复交互。 */
+.context-ring-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .context-ring-compact {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--panel-2);
   color: var(--muted);
   cursor: pointer;
+  pointer-events: auto;
   transition: color 120ms ease, border-color 120ms ease;
 }
 
