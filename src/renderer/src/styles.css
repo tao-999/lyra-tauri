@@ -1555,19 +1555,6 @@ div.markdown-code-block > pre {
   white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
-  pointer-events: none;
-  /* 标题行右端给压缩图标留位：图标在气泡内部（浮在气泡外会被
-     .chat-panel 的 overflow:hidden 裁掉），space-between 一行两端。 */
-  min-width: 218px;
-}
-
-/* 开关改由 React 状态驱动（.tip-open）：环/气泡 onMouseEnter/Leave + 150ms
-   延迟关闭，鼠标 crossing 死区不闪断。tip 关闭时 pointer-events:none 不挡
-   鼠标；打开后恢复 auto——否则指针穿透 tip 正文落到背景元素上，ring 的
-   mouseleave 把 relatedTarget 判成环外，气泡照样闪断。 */
-.context-ring.tip-open .context-ring-tip {
-  display: flex;
-  pointer-events: auto;
 }
 
 .context-ring-tip strong {
@@ -1575,58 +1562,12 @@ div.markdown-code-block > pre {
   font-size: 10px;
 }
 
-/* 压缩图标钉死在气泡右上角：tip 自带 padding（8px 上下、11px 左右），
-   直接 absolute 对齐内容盒两缘，不依赖 head 行的 flex 分配——
-   space-between 在 nowrap 收缩盒里没有可分配空间，图标会塌回标题左边。 */
-.context-ring-compact {
-  position: absolute;
-  top: 8px;
-  right: 11px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--muted);
-  cursor: pointer;
-  pointer-events: auto;
-  transition: color 120ms ease;
-}
-
-.context-ring-compact:hover {
-  color: var(--text);
-}
-
-.context-ring-compact:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-/* 桥接环与气泡之间 8px 死区：tip::after 透明桥接条接收指针，
-   鼠标移过死区时悬停目标仍是 tip 的子元素，mouseleave 不触发。 */
-.context-ring-tip::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  height: 12px;
-  pointer-events: auto;
+.context-ring:hover .context-ring-tip {
+  display: flex;
 }
 
 .context-ring.compacting .context-ring-arc {
   animation: context-ring-compacting-pulse 1.1s ease-in-out infinite;
-}
-
-/* 手动压缩：裸图标，absolute 钉在 tip 右上角（见上方 .context-ring-compact）。
-   head 行只负责标题，不再承载图标布局。 */
-.context-ring-tip-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
 }
 
 @keyframes context-ring-compacting-pulse {

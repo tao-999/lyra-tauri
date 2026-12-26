@@ -32,7 +32,6 @@ import {
   ListChecks,
   LoaderCircle,
   MessageSquareText,
-  Minimize2,
   Paperclip,
   Play,
   Plus,
@@ -1287,39 +1286,15 @@ function ContextRing({
   used,
   limit,
   compacting = false,
-  estimated = false,
-  onCompact
+  estimated = false
 }: {
   used: number
   limit: number
   compacting?: boolean
   estimated?: boolean
-  onCompact?: () => void
 }): React.JSX.Element {
   const ratio = Math.min(1, Math.max(0, used / limit))
   const percent = Math.round(ratio * 100)
-  // 气泡开关走 React 状态而不是纯 CSS :hover——环与气泡之间有 8px 死区，
-  // 鼠标 crossing 时两个元素都不再 hover，纯 CSS 方案在 WebView2 里必闪断。
-  // enter 环/气泡任一即开，leave 后 150ms 内容器仍被悬停（relatedTarget 在
-  // 容器内或正移入气泡）才保持，杜绝 crossing 闪断。
-  const [tipOpen, setTipOpen] = useState(false)
-  const tipCloseTimer = useRef<number | null>(null)
-  useEffect(
-    () => () => {
-      if (tipCloseTimer.current !== null) window.clearTimeout(tipCloseTimer.current)
-    },
-    []
-  )
-  const cancelTipClose = () => {
-    if (tipCloseTimer.current !== null) {
-      window.clearTimeout(tipCloseTimer.current)
-      tipCloseTimer.current = null
-    }
-  }
-  const scheduleTipClose = () => {
-    cancelTipClose()
-    tipCloseTimer.current = window.setTimeout(() => setTipOpen(false), 150)
-  }
   const size = 26
   const stroke = 3
   const radius = (size - stroke) / 2
@@ -1328,18 +1303,7 @@ function ContextRing({
     <span
       className={`context-ring ${percent >= 95 ? 'danger' : percent >= 80 ? 'warn' : ''} ${
         compacting ? 'compacting' : ''
-      } ${onCompact ? 'has-compact' : ''} ${tipOpen ? 'tip-open' : ''}`}
-      onMouseEnter={() => {
-        cancelTipClose()
-        setTipOpen(true)
-      }}
-      onMouseLeave={(event) => {
-        // 移向气泡（tip 是 ring 的 absolute 子元素，relatedTarget 落在
-        // ring/tip 内）或桥接伪元素上时不关；真离开才走 150ms 延迟关闭。
-        const next = event.relatedTarget as Node | null
-        if (next && event.currentTarget.contains(next)) return
-        scheduleTipClose()
-      }}
+      }`}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle
@@ -1364,35 +1328,8 @@ function ContextRing({
         />
       </svg>
       <span className="context-ring-value">{percent}</span>
-      <span
-        className="context-ring-tip"
-        role="tooltip"
-        onMouseEnter={cancelTipClose}
-        onMouseLeave={(event) => {
-          const next = event.relatedTarget as Node | null
-          if (next && event.currentTarget.contains(next)) return
-          scheduleTipClose()
-        }}
-      >
-        <span className="context-ring-tip-head">
-          <strong>上下文占用 {percent}%{estimated ? '（估算）' : ''}</strong>
-          {onCompact && (
-            <button
-              type="button"
-              className="context-ring-compact"
-              title="手动压缩上下文"
-              aria-label="手动压缩上下文"
-              disabled={compacting}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation()
-                onCompact()
-              }}
-            >
-              <Minimize2 size={12} />
-            </button>
-          )}
-        </span>
+      <span className="context-ring-tip" role="tooltip">
+        <strong>上下文占用 {percent}%{estimated ? '（估算）' : ''}</strong>
         {compacting && <span className="context-ring-compacting">正在整理上下文…</span>}
         <span>{estimated ? '≈' : ''}已用 {used.toLocaleString()} Token</span>
         <span>总量 {limit.toLocaleString()} Token（{Math.round(limit / 1024)}K）</span>
@@ -2120,17 +2057,6 @@ export function ChatPanel(): React.JSX.Element {
           compacting: Boolean(state.compacting),
           estimated: Boolean(state.estimated)
         }
-      }
-    }
-    // 会话还没产生 contextState（新会话/重启后首任务前）：回退到当前模型配置的
-    // 窗口上限——环与手动压缩按钮任何时候都常驻，压缩随时可点。
-    const fallbackLimit = model.contextLength || model.maxContextLength || 0
-    if (fallbackLimit > 0) {
-      return {
-        usedTokens: 0,
-        limitTokens: fallbackLimit,
-        compacting: false,
-        estimated: false
       }
     }
     return null
@@ -3650,15 +3576,6 @@ export function ChatPanel(): React.JSX.Element {
               limit={lmContextState.limitTokens}
               compacting={lmContextState.compacting}
               estimated={lmContextState.estimated}
-              onCompact={() => {
-                // 运行中：打断当前生成→压缩→原地重发；空闲：带当前模型配置直接压缩
-                // 会话账本（idle: 前缀），下一次任务开场就是瘦身后的上下文。
-                const requestId =
-                  running && activePending?.[1].kind === 'agent'
-                    ? activePending[0]
-                    : `idle:${conversation.id}`
-                void window.localAgent.agent.compact(requestId, model).catch(() => undefined)
-              }}
             />
           )}
         </div>
