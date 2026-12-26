@@ -3596,13 +3596,15 @@ export function ChatPanel(): React.JSX.Element {
               limit={lmContextState.limitTokens}
               compacting={lmContextState.compacting}
               estimated={lmContextState.estimated}
-              onCompact={
-                running && activePending?.[1].kind === 'agent'
-                  ? () => {
-                      void window.localAgent.agent.compact(activePending[0])
-                    }
-                  : undefined
-              }
+              onCompact={() => {
+                // 运行中：打断当前生成→压缩→原地重发；空闲：带当前模型配置直接压缩
+                // 会话账本（idle: 前缀），下一次任务开场就是瘦身后的上下文。
+                const requestId =
+                  running && activePending?.[1].kind === 'agent'
+                    ? activePending[0]
+                    : `idle:${conversation.id}`
+                void window.localAgent.agent.compact(requestId, model).catch(() => undefined)
+              }}
             />
           )}
         </div>

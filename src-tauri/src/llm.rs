@@ -895,18 +895,27 @@ fn ledger_file_path(key: &str) -> Option<std::path::PathBuf> {
     Some(dir.join(format!("{safe}.json")))
 }
 
-fn read_ledger_file(key: &str) -> Option<Vec<Value>> {
+pub fn read_ledger_file(key: &str) -> Option<Vec<Value>> {
     let text = std::fs::read_to_string(ledger_file_path(key)?).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-fn write_ledger_file(key: &str, messages: &[Value]) {
+pub fn write_ledger_file(key: &str, messages: &[Value]) {
     let Some(path) = ledger_file_path(key) else { return };
     let Ok(text) = serde_json::to_string(messages) else { return };
     // 先写临时文件再改名：崩溃时不会读到半截 JSON。
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, &text).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// 手动压缩（空闲态）写回账本后同步内存副本：键存在才更新，不存在留给下轮 register。
+pub fn sync_conversation_ledger(key: &str, messages: Vec<Value>) {
+    let mut ledgers = conversation_ledger().lock().unwrap();
+    if let Some((updated_at, _)) = ledgers.get(key) {
+        let updated = *updated_at;
+        ledgers.insert(key.to_string(), (updated, messages));
     }
 }
 

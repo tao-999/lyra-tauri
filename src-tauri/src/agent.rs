@@ -2139,8 +2139,52 @@ pub fn agent_interrupt_repetition(state: State<AppState>, request_id: String) ->
 
 /// 环上手动压缩按钮：置位手动压缩闩锁。流式循环两个消费点——
 /// 生成中：打断当前生成→压缩→原地重发；空闲（工具执行间隙/轮间）：直接压缩。
+/// requestId 以 `idle:` 开头 = 任务空闲期点击：没有活着的流式循环来消费闩锁，
+/// 渲染层随请求带上当前模型配置，直接对磁盘账本做一次压缩并写回，
+/// 下一次任务开场就是瘦身后的上下文。
 #[tauri::command]
-pub fn agent_compact(state: State<AppState>, request_id: String) -> Result<bool, String> {
+pub async fn agent_compact(
+    state: State<'_, AppState>,
+    request_id: String,
+    model: Option<Value>,
+) -> Result<bool, String> {
+    if let Some(conversation_id) = request_id.strip_prefix("idle:") {
+        let ledger_key = format!("agent:{conversation_id}");
+        let Some(mut ledger) = crate::llm::read_ledger_file(&ledger_key) else {
+            return Ok(false);
+        };
+        if ledger.len() < 4 {
+            return Ok(false);
+        }
+        let model = model.unwrap_or_default();
+        if crate::llm::model_limit_tokens(&model) == 0 {
+            return Err("手动压缩缺少模型上下文窗口配置".to_string());
+        }
+        // 与运行中压缩同构：摘要替换历史正文、保留全部 system 段（含 turn boundary），
+        // 前缀缓存不分叉；写回账本后下一轮直接受益。
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (summary, _usage, _archive) =
+            crate::llm::compact_context_epoch(&model, &ledger, stop_flag).await?;
+        let retained_systems: Vec<Value> = ledger
+            .iter()
+            .skip(1)
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+            .cloned()
+            .collect();
+        let mut replacement = retained_systems;
+        replacement.push(json!({
+            "role": "user",
+            "content": format!(
+                "<compacted_context_epoch source=\"manual\" target_ratio=\"{}\">\n{summary}\n</compacted_context_epoch>\n请从摘要记录的未完成位置继续当前任务。",
+                crate::llm::CONTEXT_COMPACTION_TARGET_RATIO
+            )
+        }));
+        ledger.splice(1..ledger.len(), replacement);
+        crate::llm::write_ledger_file(&ledger_key, &ledger);
+        // 内存账本同步（避免下轮 take 到旧副本）。
+        crate::llm::sync_conversation_ledger(&ledger_key, ledger);
+        return Ok(true);
+    }
     let flag = state.manual_compact_flag(&request_id);
     flag.store(true, Ordering::SeqCst);
     Ok(true)
