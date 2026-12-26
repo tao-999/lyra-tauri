@@ -1,14 +1,43 @@
-// 流式输出重复检测（对齐 Electron 版 stream-repetition-guard.ts）：
-// 每积累 64 个 token 采样一次，在最近 1000 token 窗口内统计 16-gram 重复率；
-// 长序列循环或短周期循环成立即判定为死循环，由调用方打断生成。
+// 流式循环检测器（挂在 LLM token 流上，增量计算，无额外模型调用）：
+//
+// ① 周期检测（A 类：逐字循环，优先级最高）——最近 512 token 窗口内搜索
+//    8~128 token 的重复周期：相邻周期连续相同 2 次 → 疑似（warning，上报
+//    观察不打断）；连续相同 3 次 → 确认（interrupt，截断）。窗口内任意
+//    位置搜索，不要求对齐到流尾。
+// ② 语义重合检测（B 类：换词打转）——逐字 n-gram 对「每轮换个说法重写同
+//    一段权衡」失明（实测 16k token 的 reconsider 循环 16-gram 重复率峰值
+//    仅 18%，阈值 38%）。把思考切成 1200 字符一段（空白处切段、整体分词，
+//    避免 chunk 边界把词切成碎片污染词集），提取内容词（英文 ≥4 字符非停
+//    用词 + CJK 段内出现 ≥2 次的连字双词组），最新段与最近 10 段内距离
+//    ≥2 的旧段算 Jaccard 与有向包含度——死循环的远隔片段在讨论同一件事，
+//    两项指标同时飙升（实测循环 Jaccard 峰值 0.754 vs 正常思考 ≤0.465）。
+//    确认 = J≥0.50 且包含度 ≥0.65；疑似 = J≥0.45（详见常量区校准注释）。
+//    只挂思考通道：内容通道的长篇创作（同一场景反复描写）会误报。
+// ③ n-gram 检测（既有）——1000 token 窗口 16-gram 重复率/覆盖率，长序列
+//    循环与短周期循环成立即确认（interrupt）。
+//
+// 级别语义：warning = 疑似循环，状态栏提示、生成继续；interrupt = 确认循
+// 环，截断本次生成（调用方 return finish，SSE 流随函数返回被 drop，连接关
+// 闭即服务端收到取消）。
+//
+// C 类（多个思考方向反复横跳）暂无独立检测器：方向切换的用词重合度介于
+// A/B 之间，由 ② 的 warning 档兜底观察。
 
-/// 一次重复判定的详情（供状态事件展示）。
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// 一次循环判定的详情（供状态事件展示）。
 pub struct RepetitionDetection {
     pub channel: &'static str,
+    /// "repetition" = 周期/n-gram 逐字循环；"semantic" = 分段用词重合（换词循环）。
+    pub kind: &'static str,
+    /// "warning" = 疑似（观察不打断）；"interrupt" = 确认（截断生成）。
+    pub level: &'static str,
     pub sampled_tokens: usize,
     pub ngram_size: usize,
     pub duplicate_ratio: f64,
     pub repeated_coverage: f64,
+    /// 周期检测命中的周期长度（token 数）；非周期命中为 0。
+    pub period_tokens: usize,
 }
 
 /// CJK 单字 token 判定：汉字（含扩展 A）、假名、韩文、兼容区。
@@ -53,19 +82,142 @@ fn tokenize(text: &str) -> Vec<String> {
     tokens
 }
 
+// ── 周期检测常量（A 类逐字循环）──
+/// 滑动窗口：最近 512 token（spec 建议值）。
+const PERIOD_WINDOW_TOKENS: usize = 512;
+/// 周期范围 8~128 token（spec 建议值）。
+const PERIOD_MIN: usize = 8;
+const PERIOD_MAX: usize = 128;
+/// 2 周期疑似档只看中短周期：更长周期的「恰好两连同」多为巧合。
+const PERIOD_WARN_MIN: usize = 12;
+const PERIOD_WARN_MAX: usize = 64;
+/// 检查频率：每积累 32 个新 token 一次（SSE 分块约 10~50 token，32 为实用粒度）。
+const PERIOD_CHECK_EVERY: usize = 32;
+/// 近期原文缓冲：512 token ≈ 2~3k 字符（英文），留一倍余量。
+const PERIOD_RECENT_CHARS: usize = 6000;
+
+// ── 语义重合检测常量（B 类换词循环）──
+/// 分段目标字符数（≈300 英文 token）：按原始文本缓冲、在空白处切段后整体
+/// 分词——逐 chunk 分词会把边界词切成碎片（final|ize），碎片污染内容词集、
+/// Jaccard 被拉低到阈值以下，实测漏检。
+const SEMANTIC_SEGMENT_CHARS: usize = 1200;
+const SEMANTIC_MAX_SEGMENTS: usize = 10;
+const SEMANTIC_MIN_SEGMENTS: usize = 4;
+/// 阈值经真实样本校准（54 段换词循环 vs 账本 6 轮真实思考，1200 字符段）：
+/// 循环 Jaccard 峰值 0.754；螺旋正常轮 0.653；其余正常 ≤0.465。
+/// 确认 = Jaccard ≥0.50 且包含度 ≥0.65（双条件：单看包含度分不开循环与
+/// 螺旋正常轮，正常轮的包含度也能到 0.68+，但 Jaccard 到不了 0.50）；
+/// 疑似 = Jaccard ≥0.45 单条件（只报状态不打断）。
+const SEMANTIC_WARN_THRESHOLD: f64 = 0.45;
+const SEMANTIC_JACCARD_THRESHOLD: f64 = 0.50;
+const SEMANTIC_CONTAINMENT_THRESHOLD: f64 = 0.65;
+
+const EN_STOPWORDS: &[&str] = &[
+    "the", "a", "an", "to", "of", "and", "or", "is", "are", "was", "were", "be", "been", "being",
+    "it", "its", "this", "that", "these", "those", "i", "me", "my", "we", "our", "you", "your",
+    "he", "she", "his", "her", "him", "them", "they", "their", "there", "here", "what", "when",
+    "where", "which", "who", "whom", "shall", "should", "could", "would", "may", "might", "must",
+    "not", "no", "yes", "ok", "so", "if", "then", "than", "let", "lets", "actually", "hmm",
+    "wait", "okay", "now", "just", "very", "really", "about", "into", "over", "under", "for",
+    "with", "from", "at", "by", "on", "in", "as",
+];
+
+/// 分段内容词：英文 ≥4 字符非停用词 + 段内出现 ≥2 次的 CJK 连字双词组。
+/// 双词组的「≥2 次」过滤掉一次性叙述用字，只留反复出现的 deliberation 词组。
+fn segment_content_words(tokens: &[String]) -> HashSet<String> {
+    let mut out: HashSet<String> = HashSet::new();
+    for token in tokens {
+        if token.len() >= 4
+            && token.chars().all(|c| c.is_ascii_alphabetic())
+            && !EN_STOPWORDS.contains(&token.as_str())
+        {
+            out.insert(token.clone());
+        }
+    }
+    let mut bigram_counts: HashMap<String, usize> = HashMap::new();
+    let mut prev_cjk: Option<String> = None;
+    for token in tokens {
+        let mut chars = token.chars();
+        if let (Some(first), None) = (chars.next(), chars.next()) {
+            if is_cjk(first) {
+                if let Some(prev) = prev_cjk.as_ref() {
+                    *bigram_counts.entry(format!("{prev}{first}")).or_default() += 1;
+                }
+                prev_cjk = Some(first.to_string());
+                continue;
+            }
+        }
+        prev_cjk = None;
+    }
+    for (bigram, count) in bigram_counts {
+        if count >= 2 {
+            out.insert(bigram);
+        }
+    }
+    out
+}
+
+/// 从原文缓冲切出一段：目标 2400 字符，切点退到字符边界；落在英文词中间
+/// （两侧都是字母）再退到最近空白，避免词被切断——CJK 按字分词，字符
+/// 边界切段不切词。缓冲不足或退无可退时返回 None。
+fn cut_segment_buffer(buffer: &mut String) -> Option<String> {
+    if buffer.len() < SEMANTIC_SEGMENT_CHARS {
+        return None;
+    }
+    let mut cut = SEMANTIC_SEGMENT_CHARS;
+    while cut > 0 && !buffer.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let mid_word = cut > 0
+        && buffer[..cut].chars().last().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+        && buffer[cut..].chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false);
+    if mid_word {
+        while cut > 0 && !buffer.as_bytes()[cut - 1].is_ascii_whitespace() {
+            cut -= 1;
+        }
+        if cut == 0 {
+            return None;
+        }
+    }
+    Some(buffer.drain(..cut).collect())
+}
+
 pub struct StreamRepetitionGuard {
     channel: &'static str,
     window_tokens: usize,
     minimum_tokens: usize,
     sample_every_tokens: usize,
     ngram_size: usize,
+    /// 语义检测开关（只挂思考通道；内容通道长篇创作会误报）。
+    semantic_enabled: bool,
+    /// 累计 token 数（状态展示与收尾提示用）。
+    total_tokens: usize,
+    /// 近期原文缓冲（周期检测用，只留尾部 6000 字符）。
+    recent_text: String,
+    /// 未成段的原始文本缓冲（语义检测用，攒够 2400 字符切段）。
+    seg_text: String,
+    /// 已完成的分段内容词集合（最多保留 10 段）。
+    segments: VecDeque<HashSet<String>>,
     text: String,
     tokens_since_sample: usize,
+    tokens_since_period: usize,
+    /// 疑似（warning）每流只报一次。
+    warned: bool,
+    /// 确认（interrupt）后终止，后续 push 一律静默。
     detected: bool,
 }
 
 impl StreamRepetitionGuard {
     pub fn new(channel: &'static str) -> Self {
+        Self::with_semantic(channel, false)
+    }
+
+    /// 思考通道守卫：周期 + 语义重合 + n-gram 三层检测全开。
+    pub fn semantic(channel: &'static str) -> Self {
+        Self::with_semantic(channel, true)
+    }
+
+    fn with_semantic(channel: &'static str, semantic_enabled: bool) -> Self {
         let window_tokens = 1000.max(256);
         Self {
             channel,
@@ -73,29 +225,190 @@ impl StreamRepetitionGuard {
             minimum_tokens: window_tokens.min(600.max(256)),
             sample_every_tokens: 64,
             ngram_size: 16,
+            semantic_enabled,
+            total_tokens: 0,
+            recent_text: String::new(),
+            seg_text: String::new(),
+            segments: VecDeque::new(),
             text: String::new(),
             tokens_since_sample: 0,
+            tokens_since_period: 0,
+            warned: false,
             detected: false,
         }
     }
 
-    /// 推入一段流式文本；返回 Some 表示判定为重复循环（只报一次）。
+    /// 周期检测：最近 512 token 窗口内搜索重复周期（任意位置，不要求对齐流尾）。
+    /// 返回 (周期长度, 连续相同周期个数)：3 = 确认循环；2 = 疑似。
+    fn check_periods(&self) -> Option<(usize, usize)> {
+        let tokens = tokenize(&self.recent_text);
+        let len = tokens.len();
+        let window_start = len.saturating_sub(PERIOD_WINDOW_TOKENS);
+        let window = &tokens[window_start..];
+        let window_len = window.len();
+        // 从长周期往短扫，先命中先报（长周期命中信息量更大）。
+        for period in (PERIOD_MIN..=PERIOD_MAX).rev() {
+            if window_len < period * 3 {
+                continue;
+            }
+            let mut run = 1usize;
+            for start in 0..=window_len - period * 2 {
+                if &window[start..start + period] == &window[start + period..start + period * 2] {
+                    run += 1;
+                    if run >= 3 {
+                        return Some((period, 3));
+                    }
+                } else {
+                    run = 1;
+                }
+            }
+        }
+        // 2 周期疑似：中短周期（12~64）出现两连相同即报疑似。
+        for period in (PERIOD_WARN_MIN..=PERIOD_WARN_MAX).rev() {
+            if window_len < period * 2 {
+                continue;
+            }
+            for start in 0..=window_len - period * 2 {
+                if &window[start..start + period] == &window[start + period..start + period * 2] {
+                    return Some((period, 2));
+                }
+            }
+        }
+        None
+    }
+
+    /// 推入一段流式文本。返回 Some：warning = 疑似（继续生成），
+    /// interrupt = 确认（调用方截断）。interrupt 后不再报任何东西。
     pub fn push(&mut self, chunk: &str) -> Option<RepetitionDetection> {
         if self.detected || chunk.is_empty() {
             return None;
         }
+        // 三个缓冲先统一吃进本 chunk（任何提前 return 都不丢数据）。
         self.text.push_str(chunk);
         if self.text.len() > 32_000 {
             // 截点必须落在 UTF-8 字符边界：中文一字 3 字节，按裸字节切会
-            // panic（is_char_boundary 断言，repetition.rs:90 闪退实锤），
-            // 往前退到最近的边界。
+            // panic（is_char_boundary 断言，repetition.rs:90 闪退实锤）。
             let mut cut = self.text.len() - 32_000;
             while cut > 0 && !self.text.is_char_boundary(cut) {
                 cut -= 1;
-            }
+        }
             self.text.drain(..cut);
         }
-        self.tokens_since_sample += tokenize(chunk).len();
+        self.recent_text.push_str(chunk);
+        if self.recent_text.len() > PERIOD_RECENT_CHARS {
+            let mut cut = self.recent_text.len() - PERIOD_RECENT_CHARS;
+            while cut > 0 && !self.recent_text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.recent_text.drain(..cut);
+        }
+        let chunk_tokens = tokenize(chunk);
+        self.tokens_since_sample += chunk_tokens.len();
+        self.total_tokens += chunk_tokens.len();
+        if self.semantic_enabled {
+            self.seg_text.push_str(chunk);
+        }
+
+        // ① 周期检测（A 类逐字循环，两档：疑似/确认）。
+        self.tokens_since_period += chunk_tokens.len();
+        if self.tokens_since_period >= PERIOD_CHECK_EVERY {
+            self.tokens_since_period = 0;
+            if let Some((period, matches)) = self.check_periods() {
+                if matches >= 3 {
+                    self.detected = true;
+                    return Some(RepetitionDetection {
+                        channel: self.channel,
+                        kind: "repetition",
+                        level: "interrupt",
+                        sampled_tokens: self.total_tokens,
+                        ngram_size: 0,
+                        duplicate_ratio: 0.0,
+                        repeated_coverage: 0.0,
+                        period_tokens: period,
+                    });
+                }
+                if !self.warned && period >= PERIOD_WARN_MIN {
+                    self.warned = true;
+                    return Some(RepetitionDetection {
+                        channel: self.channel,
+                        kind: "repetition",
+                        level: "warning",
+                        sampled_tokens: self.total_tokens,
+                        ngram_size: 0,
+                        duplicate_ratio: 0.0,
+                        repeated_coverage: 0.0,
+                        period_tokens: period,
+                    });
+                }
+            }
+        }
+
+        // ② 语义重合检测（B 类换词循环）：攒段 → 最新段与距离 ≥2 的旧段算 Jaccard。
+        if self.semantic_enabled {
+            while let Some(part) = cut_segment_buffer(&mut self.seg_text) {
+                let words = segment_content_words(&tokenize(&part));
+                let old_count = self.segments.len();
+                let mut signal: Option<RepetitionDetection> = None;
+                if words.len() >= 8 && old_count + 1 >= SEMANTIC_MIN_SEGMENTS {
+                    let mut best_overlap = 0.0f64;
+                    let mut best_containment = 0.0f64;
+                    // 距离 ≥2：跳过最近一条旧段（相邻段共享边界文本会抬高重合）。
+                    for index in 0..old_count.saturating_sub(1) {
+                        let prev = &self.segments[index];
+                        if prev.len() < 8 {
+                            continue;
+                        }
+                        let intersection = words.iter().filter(|word| prev.contains(*word)).count() as f64;
+                        let union = words.len() as f64 + prev.len() as f64 - intersection;
+                        if union > 0.0 {
+                            let jaccard = intersection / union;
+                            if jaccard > best_overlap {
+                                best_overlap = jaccard;
+                                // 有向包含度：新段词汇集合被旧段覆盖的比例。
+                                best_containment =
+                                    intersection / (words.len() as f64).min(prev.len() as f64);
+                            }
+                        }
+                    }
+                    if best_overlap >= SEMANTIC_JACCARD_THRESHOLD
+                        && best_containment >= SEMANTIC_CONTAINMENT_THRESHOLD
+                    {
+                        self.detected = true;
+                        signal = Some(RepetitionDetection {
+                            channel: self.channel,
+                            kind: "semantic",
+                            level: "interrupt",
+                            sampled_tokens: self.total_tokens,
+                            ngram_size: 0,
+                            duplicate_ratio: best_overlap,
+                            repeated_coverage: best_containment,
+                            period_tokens: 0,
+                        });
+                    } else if !self.warned && best_overlap >= SEMANTIC_WARN_THRESHOLD {
+                        self.warned = true;
+                        signal = Some(RepetitionDetection {
+                            channel: self.channel,
+                            kind: "semantic",
+                            level: "warning",
+                            sampled_tokens: self.total_tokens,
+                            ngram_size: 0,
+                            duplicate_ratio: best_overlap,
+                            repeated_coverage: best_containment,
+                            period_tokens: 0,
+                        });
+                    }
+                }
+                self.segments.push_back(words);
+                while self.segments.len() > SEMANTIC_MAX_SEGMENTS {
+                    self.segments.pop_front();
+                }
+                if signal.is_some() {
+                    return signal;
+                }
+            }
+        }
+
+        // ③ n-gram 检测（既有逻辑）：每 64 token 采样，1000 token 窗口。
         if self.tokens_since_sample < self.sample_every_tokens {
             return None;
         }
@@ -113,7 +426,7 @@ impl StreamRepetitionGuard {
         }
 
         // n-gram → 出现位置清单。
-        let mut occurrences: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+        let mut occurrences: HashMap<String, Vec<usize>> = HashMap::new();
         for index in 0..total_ngrams {
             let key = tokens[index..index + self.ngram_size].join("\u{1}");
             occurrences.entry(key).or_default().push(index);
@@ -139,10 +452,13 @@ impl StreamRepetitionGuard {
         }
 
         let duplicate_ratio = duplicate_ngrams as f64 / total_ngrams as f64;
-        let repeated_coverage = covered.iter().map(|&v| v as usize).sum::<usize>() as f64 / tokens.len() as f64;
+        let repeated_coverage =
+            covered.iter().map(|&v| v as usize).sum::<usize>() as f64 / tokens.len() as f64;
         let unique_ratio = occurrences.len() as f64 / total_ngrams as f64;
-        let long_sequence_loop = repeated_kinds >= 12 && duplicate_ratio >= 0.38 && repeated_coverage >= 0.72;
-        let short_cycle_loop = maximum_frequency >= 8 && unique_ratio <= 0.22 && repeated_coverage >= 0.82;
+        let long_sequence_loop =
+            repeated_kinds >= 12 && duplicate_ratio >= 0.38 && repeated_coverage >= 0.72;
+        let short_cycle_loop =
+            maximum_frequency >= 8 && unique_ratio <= 0.22 && repeated_coverage >= 0.82;
         if !long_sequence_loop && !short_cycle_loop {
             return None;
         }
@@ -150,10 +466,13 @@ impl StreamRepetitionGuard {
         self.detected = true;
         Some(RepetitionDetection {
             channel: self.channel,
+            kind: "repetition",
+            level: "interrupt",
             sampled_tokens: tokens.len(),
             ngram_size: self.ngram_size,
             duplicate_ratio,
             repeated_coverage,
+            period_tokens: 0,
         })
     }
 }
@@ -163,7 +482,253 @@ impl StreamRepetitionGuard {
 /// panic 仍由全局 hook 记录（lyra-panic.log），轮次照常继续。
 pub fn push_isolated(
     guard: &mut StreamRepetitionGuard,
-    chunk: &str
+    chunk: &str,
 ) -> Option<RepetitionDetection> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard.push(chunk))).unwrap_or(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 按字符边界安全地把文本切成 ~40 字符的 chunk 喂给守卫（模拟 SSE delta），
+    /// 返回第一个信号。
+    fn feed(guard: &mut StreamRepetitionGuard, text: &str) -> Option<RepetitionDetection> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut start = 0;
+        while start < chars.len() {
+            let end = (start + 40).min(chars.len());
+            let chunk: String = chars[start..end].iter().collect();
+            if let Some(signal) = guard.push(&chunk) {
+                return Some(signal);
+            }
+            start = end;
+        }
+        None
+    }
+
+    fn push_all(guard: &mut StreamRepetitionGuard, text: &str) -> Option<RepetitionDetection> {
+        feed(guard, text)
+    }
+
+    /// 喂完整段文本，收集全部信号（warning 后继续喂；interrupt 即停）。
+    fn feed_all(guard: &mut StreamRepetitionGuard, text: &str) -> Vec<(&'static str, &'static str)> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut start = 0;
+        while start < chars.len() {
+            let end = (start + 40).min(chars.len());
+            if let Some(signal) = guard.push(&chars[start..end].iter().collect::<String>()) {
+                out.push((signal.kind, signal.level));
+                if signal.level == "interrupt" {
+                    break;
+                }
+            }
+            start = end;
+        }
+        out
+    }
+
+    /// 换词打转式循环：4 组句子轮转，每组句内嵌唯一编号让逐字周期/n-gram
+    /// 保持安静，只有语义检测能抓到。
+    fn paraphrase_loop_text(rounds: usize) -> String {
+        let cycle = [
+            "OK let me finalize the decision about the wording of the line.",
+            "Actually wait let me reconsider the exact wording one more time.",
+            "Hmm but actually the spatial logic needs one more reconsideration.",
+            "Let me make the edit and then reconsider whether it is right.",
+        ];
+        (0..rounds)
+            .map(|i| format!("{} round{} ", cycle[i % 4], i))
+            .collect()
+    }
+
+    #[test]
+    fn semantic_detector_fires_on_paraphrase_loop() {
+        let mut guard = StreamRepetitionGuard::semantic("reasoning");
+        let signal = feed(&mut guard, &paraphrase_loop_text(300));
+        assert!(signal.is_some(), "语义检测应在换词打转循环上触发");
+        let signal = signal.unwrap();
+        assert_eq!(signal.kind, "semantic");
+        assert_eq!(signal.level, "interrupt");
+    }
+
+    #[test]
+    fn semantic_detector_stays_quiet_on_diverse_text() {
+        // 每句 6 个全不相同的 4 字母词：段间用词零重合，不应触发。
+        let word = |n: usize| -> String {
+            format!(
+                "{}{}{}{}",
+                (b'a' + (n / 17576) as u8) as char,
+                (b'a' + ((n / 676) % 26) as u8) as char,
+                (b'a' + ((n / 26) % 26) as u8) as char,
+                (b'a' + (n % 26) as u8) as char
+            )
+        };
+        let mut text = String::new();
+        for i in 0..400 {
+            let words: Vec<String> = (0..6).map(|k| word(i * 6 + k)).collect();
+            text.push_str(&words.join(" "));
+            text.push(' ');
+        }
+        let mut guard = StreamRepetitionGuard::semantic("reasoning");
+        assert!(feed(&mut guard, &text).is_none(), "多样文本不应触发任何检测");
+    }
+
+    #[test]
+    fn period_detector_warns_on_two_adjacent_cycles() {
+        let mut guard = StreamRepetitionGuard::new("reasoning");
+        // 14 token 的周期句：两个完整周期 + 填充（凑过 32 token 检查门槛）。
+        let cycle = "i need to check the current configuration of the system settings before deciding. ";
+        let signals = feed_all(&mut guard, &(cycle.repeat(2).to_string() + "some unique filler tokens here now "));
+        assert_eq!(signals, vec![("repetition", "warning")], "两连相同周期应报疑似且仅此一条");
+    }
+
+    #[test]
+    fn period_detector_interrupts_on_three_adjacent_cycles() {
+        let mut guard = StreamRepetitionGuard::new("reasoning");
+        // 纯周期文本：先疑似（两连），周期接上后三连确认截断。
+        let cycle = "i need to check the current configuration of the system settings before deciding. ";
+        let signals = feed_all(&mut guard, &cycle.repeat(8));
+        assert!(!signals.is_empty(), "周期文本应有信号");
+        assert_eq!(signals.last(), Some(&("repetition", "interrupt")), "三连相同周期应确认截断");
+    }
+
+    #[test]
+    fn ngram_guard_still_fires_on_verbatim_loop() {
+        // 逐字循环：周期检测先命中（疑似→确认），级别最终为截断。
+        let text: String = (0..200)
+            .map(|_| "the quick brown fox jumps over the lazy dog again and again. ")
+            .collect();
+        let mut guard = StreamRepetitionGuard::new("content");
+        let signals = feed_all(&mut guard, &text);
+        assert!(!signals.is_empty(), "逐字循环应触发检测");
+        assert_eq!(signals.last(), Some(&("repetition", "interrupt")));
+    }
+
+    /// 语义矩阵校准（手动跑）：cargo test --lib calibrate_matrix -- --ignored --nocapture
+    /// 对每段文本输出：段数、距离≥2 段的 Jaccard 最大值、有向包含度最大值、
+    /// 以及 Jaccard>0.4 的段对清单——用于定阈值与换度量。
+    #[test]
+    #[ignore]
+    fn calibrate_semantic_matrix() {
+        let analyze = |label: &str, text: &str| {
+            let mut buffer = String::new();
+            let mut segments: Vec<HashSet<String>> = Vec::new();
+            let chars: Vec<char> = text.chars().collect();
+            let mut start = 0;
+            while start < chars.len() {
+                let end = (start + 40).min(chars.len());
+                buffer.push_str(&chars[start..end].iter().collect::<String>());
+                while let Some(part) = cut_segment_buffer(&mut buffer) {
+                    segments.push(segment_content_words(&tokenize(&part)));
+                }
+                start = end;
+            }
+            let mut jaccard_max = 0.0f64;
+            let mut containment_max = 0.0f64;
+            let mut hot_pairs: Vec<(usize, usize, f64, f64)> = Vec::new();
+            for i in 0..segments.len() {
+                for j in (i + 2)..segments.len() {
+                    let a = &segments[i];
+                    let b = &segments[j];
+                    if a.len() < 8 || b.len() < 8 {
+                        continue;
+                    }
+                    let intersection = a.iter().filter(|word| b.contains(*word)).count() as f64;
+                    let jaccard = intersection / (a.len() as f64 + b.len() as f64 - intersection);
+                    let containment = (intersection / a.len() as f64).max(intersection / b.len() as f64);
+                    jaccard_max = jaccard_max.max(jaccard);
+                    containment_max = containment_max.max(containment);
+                    if jaccard > 0.4 {
+                        hot_pairs.push((i, j, jaccard, containment));
+                    }
+                }
+            }
+            println!(
+                "MATRIX {label}: segments={} jaccard_max={:.3} containment_max={:.3} hot_pairs={:?}",
+                segments.len(),
+                jaccard_max,
+                containment_max,
+                hot_pairs
+            );
+        };
+        if let Ok(text) = std::fs::read_to_string(
+            r"C:\Users\ADMIN\AppData\Local\hermes\attachments\pasted_content_2026-12-26_14-26-56-026_d15c71.txt",
+        ) {
+            analyze("LOOP", &text);
+        }
+        if let Ok(text) = std::fs::read_to_string(
+            r"C:\Users\ADMIN\AppData\Roaming\com.lyra.app\state\ledgers\agent_842798d7-b80c-4978-a335-8876db820db9.json",
+        ) {
+            if let Ok(messages) = serde_json::from_str::<Vec<serde_json::Value>>(&text) {
+                for (index, message) in messages.iter().enumerate() {
+                    if message.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+                        continue;
+                    }
+                    let Some(reasoning) = message.get("reasoning_content").and_then(|v| v.as_str())
+                    else {
+                        continue;
+                    };
+                    if reasoning.chars().count() < 1500 {
+                        continue;
+                    }
+                    analyze(&format!("NORMAL#{index}"), reasoning);
+                }
+            }
+        }
+    }
+
+    /// 真实样本校准（手动跑）：cargo test --lib calibrate -- --ignored --nocapture
+    /// LOOP = 用户提供的换词循环原文；NORMAL = 账本里的真实思考轮次。
+    #[test]
+    #[ignore]
+    fn calibrate_on_real_streams() {
+        let report = |label: &str, text: &str| {
+            let mut guard = StreamRepetitionGuard::semantic("reasoning");
+            let mut signals: Vec<String> = Vec::new();
+            let chars: Vec<char> = text.chars().collect();
+            let mut start = 0;
+            while start < chars.len() {
+                let end = (start + 40).min(chars.len());
+                let chunk: String = chars[start..end].iter().collect();
+                if let Some(signal) = guard.push(&chunk) {
+                    signals.push(format!(
+                        "{}/{}@{}tok({:.0}%,period={})",
+                        signal.kind,
+                        signal.level,
+                        signal.sampled_tokens,
+                        signal.duplicate_ratio * 100.0,
+                        signal.period_tokens
+                    ));
+                    if signal.level == "interrupt" {
+                        break;
+                    }
+                }
+                start = end;
+            }
+            println!("CALIB {label}: chars={} signals={:?}", text.chars().count(), signals);
+        };
+        if let Ok(text) = std::fs::read_to_string(
+            r"C:\Users\ADMIN\AppData\Local\hermes\attachments\pasted_content_2026-12-26_14-26-56-026_d15c71.txt",
+        ) {
+            report("LOOP", &text);
+        }
+        if let Ok(text) = std::fs::read_to_string(
+            r"C:\Users\ADMIN\AppData\Roaming\com.lyra.app\state\ledgers\agent_842798d7-b80c-4978-a335-8876db820db9.json",
+        ) {
+            if let Ok(messages) = serde_json::from_str::<Vec<serde_json::Value>>(&text) {
+                for (index, message) in messages.iter().enumerate() {
+                    if message.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+                        continue;
+                    }
+                    let Some(reasoning) = message.get("reasoning_content").and_then(|v| v.as_str()) else { continue };
+                    if reasoning.chars().count() < 1500 {
+                        continue;
+                    }
+                    report(&format!("NORMAL#{index}"), reasoning);
+                }
+            }
+        }
+    }
 }

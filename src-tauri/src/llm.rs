@@ -1429,7 +1429,7 @@ pub async fn stream_chat_completion(
     on_chunk: &mut (dyn FnMut(&str) + Send + '_),
     on_reasoning: &mut (dyn FnMut(&str) + Send + '_),
     mut on_usage_progress: &mut (dyn FnMut(Value) + Send + '_),
-    on_repetition: &mut (dyn FnMut(&'static str) + Send + '_),
+    on_repetition: &mut (dyn FnMut(&crate::repetition::RepetitionDetection) + Send + '_),
     conversation_id: &str,
 ) -> Result<StreamResult, String> {
     let base_url = model.get("baseUrl").and_then(Value::as_str).ok_or("模型缺少 baseUrl")?;
@@ -1682,8 +1682,9 @@ pub async fn stream_chat_completion(
     // 110 字符 content + 99 字符 reasoning 估 47，实际 139 token）。
     let mut streaming_output_tokens: u64 = 0;
     // 流内重复检测（对齐 createStreamRepetitionGuard）：content/reasoning 双通道。
+    // 思考通道带语义循环检测：换词打转对逐字 n-gram 失明，按分段用词重合度判定。
     let mut content_guard = crate::repetition::StreamRepetitionGuard::new("content");
-    let mut reasoning_guard = crate::repetition::StreamRepetitionGuard::new("reasoning");
+    let mut reasoning_guard = crate::repetition::StreamRepetitionGuard::semantic("reasoning");
 
     // 会话级服务端基线（跨轮/跨重启）：上一轮流尾实测的 (prompt, cached)。流式期间
     // 用它驱动计数条的缓存命中（前缀几乎不变，上一轮 cached 就是本轮 cached）。
@@ -1879,13 +1880,16 @@ pub async fn stream_chat_completion(
                 result.content.push_str(&content);
                 streaming_output_tokens += 1;
                 on_chunk(&content);
-                // 重复循环判定：命中即回调通知并截断返回，调用方据此停止。
+                // 重复循环判定：命中即回调通知；warning=疑似继续生成，
+                // interrupt=确认截断返回，调用方据此停止。
                 // push_isolated：检测器自身 panic 不再拖死流式任务。
                 if let Some(detection) =
                     crate::repetition::push_isolated(&mut content_guard, &content)
                 {
-                    on_repetition(detection.channel);
-                    return finish(result, &mut tool_slots, started_at);
+                    on_repetition(&detection);
+                    if detection.level == "interrupt" {
+                        return finish(result, &mut tool_slots, started_at);
+                    }
                 }
             }
             let reasoning = delta
@@ -1915,8 +1919,10 @@ pub async fn stream_chat_completion(
                 if let Some(detection) =
                     crate::repetition::push_isolated(&mut reasoning_guard, &reasoning)
                 {
-                    on_repetition(detection.channel);
-                    return finish(result, &mut tool_slots, started_at);
+                    on_repetition(&detection);
+                    if detection.level == "interrupt" {
+                        return finish(result, &mut tool_slots, started_at);
+                    }
                 }
             }
             // 限频进度：最多每秒一次，让上下文环与计数条在生成过程中跟随跳动。
