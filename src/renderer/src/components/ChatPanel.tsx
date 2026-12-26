@@ -2078,6 +2078,17 @@ export function ChatPanel(): React.JSX.Element {
         }
       }
     }
+    // 会话还没产生 contextState（新会话/重启后首任务前）：回退到当前模型配置的
+    // 窗口上限——环与手动压缩按钮任何时候都常驻，压缩随时可点。
+    const fallbackLimit = model.contextLength || model.maxContextLength || 0
+    if (fallbackLimit > 0) {
+      return {
+        usedTokens: 0,
+        limitTokens: fallbackLimit,
+        compacting: false,
+        estimated: false
+      }
+    }
     return null
   }, [messages, model])
   const thinkingCapability = inferThinkingCapability(model)
