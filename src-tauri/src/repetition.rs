@@ -157,3 +157,13 @@ impl StreamRepetitionGuard {
         })
     }
 }
+
+/// 隔离调用入口：检测器自身若有 bug 而 panic，只算"漏检一次"，
+/// 不得连带拖死整个 agent 流式任务（1.2.2 的闪退正是它炸在任务内）。
+/// panic 仍由全局 hook 记录（lyra-panic.log），轮次照常继续。
+pub fn push_isolated(
+    guard: &mut StreamRepetitionGuard,
+    chunk: &str
+) -> Option<RepetitionDetection> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard.push(chunk))).unwrap_or(None)
+}

@@ -1942,7 +1942,10 @@ pub async fn stream_chat_completion(
                 streaming_output_tokens += 1;
                 on_chunk(&content);
                 // 重复循环判定：命中即回调通知并截断返回，调用方据此停止。
-                if let Some(detection) = content_guard.push(&content) {
+                // push_isolated：检测器自身 panic 不再拖死流式任务。
+                if let Some(detection) =
+                    crate::repetition::push_isolated(&mut content_guard, &content)
+                {
                     on_repetition(detection.channel);
                     return finish(result, &mut tool_slots, started_at);
                 }
@@ -1971,7 +1974,9 @@ pub async fn stream_chat_completion(
                     }
                 }
                 on_reasoning(&reasoning);
-                if let Some(detection) = reasoning_guard.push(&reasoning) {
+                if let Some(detection) =
+                    crate::repetition::push_isolated(&mut reasoning_guard, &reasoning)
+                {
                     on_repetition(detection.channel);
                     return finish(result, &mut tool_slots, started_at);
                 }
