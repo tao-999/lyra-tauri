@@ -1555,6 +1555,7 @@ div.markdown-code-block > pre {
   white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
+  pointer-events: none;
 }
 
 .context-ring-tip strong {
@@ -1568,6 +1569,52 @@ div.markdown-code-block > pre {
 
 .context-ring.compacting .context-ring-arc {
   animation: context-ring-compacting-pulse 1.1s ease-in-out infinite;
+}
+
+/* 手动压缩按钮：嵌在环右上角，ring hover 时浮现；tip 不挡鼠标（pointer-events: none）。 */
+.context-ring.has-compact {
+  width: 34px;
+}
+
+.context-ring-compact {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 2;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.context-ring.has-compact:hover .context-ring-compact {
+  display: inline-flex;
+}
+
+.context-ring-compact:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.context-ring-compact:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.context-ring-tip-hint {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
 }
 
 @keyframes context-ring-compacting-pulse {

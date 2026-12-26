@@ -666,6 +666,9 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   height: 26px;
   align-self: center;
 }
+.composer-tools .context-ring.has-compact {
+  width: 34px;
+}
 .composer-footer-controls .mac-select-trigger {
   font-size:11px;
 }

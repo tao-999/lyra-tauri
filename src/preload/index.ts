@@ -251,6 +251,7 @@ const api = {
     sessions: () => invoke<LiveAgentSessionMeta[]>('agent_sessions'),
     replay: (requestId: string) => invoke<boolean>('agent_replay', { requestId }),
     interruptRepetition: (requestId: string) => invoke<boolean>('agent_interrupt_repetition', { requestId }),
+    compact: (requestId: string) => invoke<boolean>('agent_compact', { requestId }),
     approve: (requestId: string, approvalId: string, approved: boolean) =>
       invoke<boolean>('agent_approve', { requestId, approvalId, approved }),
     onEvent: (callback: (event: AgentEvent) => void) =>

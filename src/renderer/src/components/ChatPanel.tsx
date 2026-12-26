@@ -32,6 +32,7 @@ import {
   ListChecks,
   LoaderCircle,
   MessageSquareText,
+  Minimize2,
   Paperclip,
   Play,
   Plus,
@@ -1286,12 +1287,14 @@ function ContextRing({
   used,
   limit,
   compacting = false,
-  estimated = false
+  estimated = false,
+  onCompact
 }: {
   used: number
   limit: number
   compacting?: boolean
   estimated?: boolean
+  onCompact?: () => void
 }): React.JSX.Element {
   const ratio = Math.min(1, Math.max(0, used / limit))
   const percent = Math.round(ratio * 100)
@@ -1303,7 +1306,7 @@ function ContextRing({
     <span
       className={`context-ring ${percent >= 95 ? 'danger' : percent >= 80 ? 'warn' : ''} ${
         compacting ? 'compacting' : ''
-      }`}
+      } ${onCompact ? 'has-compact' : ''}`}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle
@@ -1328,11 +1331,28 @@ function ContextRing({
         />
       </svg>
       <span className="context-ring-value">{percent}</span>
+      {onCompact && (
+        <button
+          type="button"
+          className="context-ring-compact"
+          title="手动压缩上下文"
+          aria-label="手动压缩上下文"
+          disabled={compacting}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation()
+            onCompact()
+          }}
+        >
+          <Minimize2 size={9} />
+        </button>
+      )}
       <span className="context-ring-tip" role="tooltip">
         <strong>上下文占用 {percent}%{estimated ? '（估算）' : ''}</strong>
         {compacting && <span className="context-ring-compacting">正在整理上下文…</span>}
         <span>{estimated ? '≈' : ''}已用 {used.toLocaleString()} Token</span>
         <span>总量 {limit.toLocaleString()} Token（{Math.round(limit / 1024)}K）</span>
+        {onCompact && !compacting && <span className="context-ring-tip-hint">点右上角按钮可立即手动压缩</span>}
       </span>
     </span>
   )
@@ -3576,6 +3596,13 @@ export function ChatPanel(): React.JSX.Element {
               limit={lmContextState.limitTokens}
               compacting={lmContextState.compacting}
               estimated={lmContextState.estimated}
+              onCompact={
+                running && activePending?.[1].kind === 'agent'
+                  ? () => {
+                      void window.localAgent.agent.compact(activePending[0])
+                    }
+                  : undefined
+              }
             />
           )}
         </div>

@@ -192,6 +192,7 @@ pub fn run() {
             agent::agent_sessions,
             agent::agent_replay,
             agent::agent_interrupt_repetition,
+            agent::agent_compact,
             agent::agent_approve,
             // 命令与终端
             commands::command_run,
