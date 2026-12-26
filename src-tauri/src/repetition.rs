@@ -139,7 +139,7 @@ impl StreamRepetitionGuard {
         }
 
         let duplicate_ratio = duplicate_ngrams as f64 / total_ngrams as f64;
-        let repeated_coverage = covered.iter().sum::<u8>() as f64 / tokens.len() as f64;
+        let repeated_coverage = covered.iter().map(|&v| v as usize).sum::<usize>() as f64 / tokens.len() as f64;
         let unique_ratio = occurrences.len() as f64 / total_ngrams as f64;
         let long_sequence_loop = repeated_kinds >= 12 && duplicate_ratio >= 0.38 && repeated_coverage >= 0.72;
         let short_cycle_loop = maximum_frequency >= 8 && unique_ratio <= 0.22 && repeated_coverage >= 0.82;

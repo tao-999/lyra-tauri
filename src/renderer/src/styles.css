@@ -6804,17 +6804,10 @@ div.agent-command-terminal pre {
   font-size: 9px;
 }
 
-.token-weekdays,
 .token-days {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 4px;
-}
-
-.token-weekdays span {
-  color: #747f90;
-  font-size: 8px;
-  text-align: center;
 }
 
 .token-days > i,
@@ -6857,22 +6850,65 @@ div.agent-command-terminal pre {
   white-space: nowrap;
 }
 
-.token-calendar-detail {
-  display: flex;
-  min-height: 30px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 9px;
-  padding: 6px 8px;
-  border: 1px solid #2d3542;
-  border-radius: 6px;
-  background: #131821;
-  color: #8792a2;
-  font-size: 9px;
+/* ── Token 日历：竖条横排的柱状图，条高按当月峰值缩放，总量显示在条顶。 */
+.token-calendar {
+  --token-heat-0: #151a23;
+  --token-heat-1: #1a3a5e;
+  --token-heat-2: #1e5f9e;
+  --token-heat-3: #2f8fe6;
+  --token-heat-4: #66bcf7;
+  --token-input: #58a6ff;
+  --token-output: #c482f0;
 }
 
-.token-calendar-detail strong {
-  color: #bfc6d0;
+.token-bar-chart {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  height: 170px;
+  padding: 6px 2px 0;
+}
+
+.token-bar-col {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* 数值标签：字号小一号，相邻列上下错开避免重叠。 */
+.token-bar-value {
+  color: var(--token-input);
+  font-size: 7px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.token-bar-col:nth-child(even) .token-bar-value {
+  transform: translateY(-8px);
+}
+
+.token-bar {
+  width: 100%;
+  max-width: 14px;
+  border-radius: 3px 3px 0 0;
+  background: var(--token-input);
+}
+
+.token-bar.empty {
+  background: #262626;
+}
+
+.token-bar-day {
+  color: rgba(235, 235, 245, 0.45);
+  font-size: 9px;
 }
 
 .token-chart-open {

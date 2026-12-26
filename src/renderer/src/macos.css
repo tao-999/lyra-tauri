@@ -513,6 +513,23 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .token-model-bar .output, .token-chart-legend i.output { background:#777; }
 .token-days>button.used { border-color:rgba(255,255,255,calc(.1 + var(--heat)*.22)); background:rgba(255,255,255,calc(.035 + var(--heat)*.15)); }
 .token-days>button.selected { box-shadow:inset 0 0 0 2px #d5d5d5; }
+/* 中性主题热力日历：格子统一黑底，仅输入/输出数值用蓝/紫两种彩色区分。 */
+.token-calendar {
+  --token-heat-0: #161616;
+  --token-heat-1: #2e2e2e;
+  --token-heat-2: #4a4a4a;
+  --token-heat-3: #686868;
+  --token-heat-4: #868686;
+  --token-input: #58a6ff;
+  --token-output: #c482f0;
+}
+.token-heat-cell {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+.token-heat-cell.selected {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 4px 12px rgba(0, 0, 0, 0.4);
+}
 .mac-calendar-days button.today { box-shadow:inset 0 0 0 1px rgba(255,255,255,.42); color:#e0e0e0; }
 .mac-calendar-days button.selected { background:#e2e2e2; color:#111; }
 input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }

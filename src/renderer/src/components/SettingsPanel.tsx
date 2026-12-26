@@ -36,6 +36,13 @@ type ModelDialogDraft = {
   baseUrl: string
   model: string
   apiKey: string
+  /** 上下文窗口草稿文本；留空 = 跟随服务端探测值。 */
+  context: string
+}
+
+/** 编辑已有自定义模型的弹框草稿；connectionId 定位被编辑的配置。 */
+type ModelEditDraft = ModelDialogDraft & {
+  connectionId: string
 }
 
 type ModelRow = {
@@ -76,6 +83,28 @@ function formatTokens(value: number): string {
   return value.toLocaleString()
 }
 
+/** 上下文窗口大小展示：500K / 1M 风格，与模型列表、下拉菜单口径一致。 */
+function formatContextTokens(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000
+    return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}K`
+  }
+  return String(tokens)
+}
+
+/** 解析上下文窗口输入：留空返回 undefined（跟随服务端）；非法或过小返回 null（报错）。 */
+function parseContextInput(raw: string): number | undefined | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 1024) return null
+  return Math.trunc(parsed)
+}
+
 function TokenCalendar({
   records,
   onOpenDay
@@ -87,11 +116,9 @@ function TokenCalendar({
     const today = new Date()
     return new Date(today.getFullYear(), today.getMonth(), 1)
   })
-  const [selectedDay, setSelectedDay] = useState('')
   const year = month.getFullYear()
   const monthIndex = month.getMonth()
   const days = new Date(year, monthIndex + 1, 0).getDate()
-  const leading = new Date(year, monthIndex, 1).getDay()
   const keyFor = (day: number): string =>
     `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
   const daily = new Map<string, TokenUsageRecord[]>()
@@ -100,18 +127,21 @@ function TokenCalendar({
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
     daily.set(key, [...(daily.get(key) ?? []), record])
   })
-  const totals = Array.from({ length: days }, (_, index) => {
+  // 逐日聚合输入/输出/调用：横向柱状图，每日总 Token 一横条。
+  const dayStats = Array.from({ length: days }, (_, index) => {
     const items = daily.get(keyFor(index + 1)) ?? []
-    return items.reduce((sum, item) => sum + item.totalTokens, 0)
+    return {
+      input: items.reduce((sum, item) => sum + item.promptTokens, 0),
+      output: items.reduce((sum, item) => sum + item.completionTokens, 0),
+      total: items.reduce((sum, item) => sum + item.totalTokens, 0),
+      calls: items.length
+    }
   })
-  const monthTotal = totals.reduce((sum, value) => sum + value, 0)
-  const monthCalls = Array.from({ length: days }, (_, index) =>
-    (daily.get(keyFor(index + 1)) ?? []).length
-  ).reduce((sum, value) => sum + value, 0)
-  const maxDaily = Math.max(1, ...totals)
-  const selectedRecords = selectedDay ? daily.get(selectedDay) ?? [] : []
-  const selectedPrompt = selectedRecords.reduce((sum, item) => sum + item.promptTokens, 0)
-  const selectedCompletion = selectedRecords.reduce((sum, item) => sum + item.completionTokens, 0)
+  const monthTotal = dayStats.reduce((sum, item) => sum + item.total, 0)
+  const monthCalls = dayStats.reduce((sum, item) => sum + item.calls, 0)
+  const maxDaily = Math.max(1, ...dayStats.map((item) => item.total))
+  const activeDays = dayStats.filter((item) => item.total > 0).length
+  const dailyAverage = activeDays > 0 ? Math.round(monthTotal / activeDays) : 0
 
   return (
     <div className="token-calendar">
@@ -126,7 +156,10 @@ function TokenCalendar({
           <strong>
             {year} 年 {monthIndex + 1} 月
           </strong>
-          <span>月累计 {formatTokens(monthTotal)} Token · {monthCalls} 次调用</span>
+          <span>
+            月累计 {formatTokens(monthTotal)} Token · {monthCalls} 次调用 · 日均{' '}
+            {formatTokens(dailyAverage)}
+          </span>
         </div>
         <button
           className="icon-button"
@@ -135,49 +168,39 @@ function TokenCalendar({
           <ChevronRight size={14} />
         </button>
       </header>
-      <div className="token-weekdays">
-        {'日一二三四五六'.split('').map((day) => (
-          <span key={day}>{day}</span>
-        ))}
-      </div>
-      <div className="token-days">
-        {Array.from({ length: leading }, (_, index) => (
-          <i key={`empty-${index}`} />
-        ))}
-        {Array.from({ length: days }, (_, index) => {
+      <div className="token-bar-chart">
+        {dayStats.map((stat, index) => {
           const day = index + 1
           const key = keyFor(day)
-          const total = totals[index]
-          const intensity = total ? Math.max(0.18, total / maxDaily) : 0
+          const ratio = stat.total / maxDaily
           return (
             <button
               key={key}
-              className={`${total ? 'used' : ''} ${selectedDay === key ? 'selected' : ''}`}
-              style={{ '--heat': intensity } as React.CSSProperties}
-              onClick={() => setSelectedDay(key)}
-              onDoubleClick={() => {
-                setSelectedDay(key)
-                onOpenDay(key)
-              }}
-              title={`${key} · ${formatTokens(total)} Token`}
+              className="token-bar-col"
+              onDoubleClick={() => onOpenDay(key)}
+              title={
+                stat.total > 0
+                  ? `${key}\n输入 ${formatTokens(stat.input)} · 输出 ${formatTokens(stat.output)}\n合计 ${formatTokens(stat.total)} Token · ${stat.calls} 次调用`
+                  : `${key} · 无记录`
+              }
             >
-              <span>{day}</span>
-              <small>{total ? formatTokens(total) : ''}</small>
+              {stat.total > 0 && (
+                <span className="token-bar-value">{formatTokens(stat.total)}</span>
+              )}
+              <span
+                className={`token-bar${stat.total > 0 ? '' : ' empty'}`}
+                style={{
+                  height: `${Math.max(2, Math.round(ratio * 110))}px`,
+                  background:
+                    stat.total > 0
+                      ? `linear-gradient(180deg, hsl(212 92% ${Math.round(60 - ratio * 24)}%), hsl(212 92% ${Math.round(76 - ratio * 24)}%))`
+                      : undefined
+                }}
+              />
+              <span className="token-bar-day">{day}</span>
             </button>
           )
         })}
-      </div>
-      <div className="token-calendar-detail">
-        {selectedDay ? (
-          <>
-            <strong>{selectedDay}</strong>
-            <span>{selectedRecords.length} 次调用</span>
-            <span>输入 {formatTokens(selectedPrompt)}</span>
-            <span>输出 {formatTokens(selectedCompletion)}</span>
-          </>
-        ) : (
-          <span>点击日期查看输入与输出明细</span>
-        )}
       </div>
     </div>
   )
@@ -602,6 +625,9 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
   const [modelDialog, setModelDialog] = useState<ModelDialogDraft | null>(null)
   const [modelDialogResult, setModelDialogResult] = useState('')
   const [savingModel, setSavingModel] = useState(false)
+  const [editingModel, setEditingModel] = useState<ModelEditDraft | null>(null)
+  const [editingModelResult, setEditingModelResult] = useState('')
+  const [savingEditingModel, setSavingEditingModel] = useState(false)
   const [editingSkill, setEditingSkill] = useState<SkillDefinition | null>(null)
   const [tokenChartOpen, setTokenChartOpen] = useState(false)
   const [tokenChartInitialDay, setTokenChartInitialDay] = useState('')
@@ -730,12 +756,18 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
     const rows: ModelRow[] = []
     for (const item of customModels) {
       if (!item.connectionId || !item.model || !item.baseUrl) continue
+      // 上下文来源标注：手动设置优先，其次服务端探测值。
+      const contextLabel = item.userContextLength
+        ? ` · ${formatContextTokens(item.userContextLength)} 上下文 · 手动`
+        : item.contextLength
+          ? ` · ${formatContextTokens(item.contextLength)} 上下文`
+          : ''
       rows.push({
         key: `custom:${item.connectionId}`,
         kind: 'custom',
         connectionId: item.connectionId,
         name: item.model,
-        subtitle: `自定义 · ${item.baseUrl}`,
+        subtitle: `自定义 · ${item.baseUrl}${contextLabel}`,
         online: true,
         active: model.connectionId === item.connectionId
       })
@@ -746,7 +778,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
         kind: 'local',
         name: item.name,
         subtitle: `${item.source}${
-          item.contextLength ? ` · ${Math.round(item.contextLength / 1024)}K 上下文` : ''
+          item.contextLength ? ` · ${formatContextTokens(item.contextLength)} 上下文` : ''
         }`,
         online: true,
         active:
@@ -786,13 +818,33 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
     setModelDialog({
       baseUrl: 'http://127.0.0.1:1234/v1',
       model: '',
-      apiKey: ''
+      apiKey: '',
+      context: ''
     })
   }
 
   const closeModelDialog = (): void => {
     setModelDialog(null)
     setModelDialogResult('')
+  }
+
+  const openEditModelDialog = async (item: ModelConfig): Promise<void> => {
+    setEditingModelResult('')
+    const apiKey = item.connectionId
+      ? (await window.localAgent.credentials.getModelApiKey(item.connectionId)) || ''
+      : ''
+    setEditingModel({
+      connectionId: item.connectionId || '',
+      baseUrl: item.baseUrl,
+      model: item.model,
+      apiKey,
+      context: item.userContextLength ? String(item.userContextLength) : ''
+    })
+  }
+
+  const closeEditModelDialog = (): void => {
+    setEditingModel(null)
+    setEditingModelResult('')
   }
 
   const saveModelDialog = async (): Promise<void> => {
@@ -809,6 +861,11 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
       setModelDialogResult('请填写服务地址')
       return
     }
+    const userContextLength = parseContextInput(draft.context)
+    if (userContextLength === null) {
+      setModelDialogResult('上下文窗口需为 ≥ 1024 的整数（Token），或留空跟随服务端')
+      return
+    }
     const connectionId = uid()
     const pending: ModelConfig = {
       provider: 'openai',
@@ -820,12 +877,18 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
     setSavingModel(true)
     setModelDialogResult('')
     try {
-      const context = await window.localAgent.model.context(pending)
-      const next: ModelConfig = {
-        ...pending,
-        contextLength: context.contextLength > 0 ? context.contextLength : undefined,
-        maxContextLength: context.maxContextLength > 0 ? context.maxContextLength : undefined
-      }
+      const next: ModelConfig = userContextLength
+        ? // 用户手动声明上下文窗口：直接使用，无需探测。
+          { ...pending, userContextLength, contextLength: userContextLength, maxContextLength: userContextLength }
+        : // 未设置：探测服务端窗口作为默认值。
+          await (async () => {
+            const context = await window.localAgent.model.context(pending)
+            return {
+              ...pending,
+              contextLength: context.contextLength > 0 ? context.contextLength : undefined,
+              maxContextLength: context.maxContextLength > 0 ? context.maxContextLength : undefined
+            }
+          })()
       await window.localAgent.credentials.setModelApiKey(connectionId, apiKey)
       saveCustomModel(next)
       setModel(next)
@@ -835,6 +898,67 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
       setModelDialogResult(error instanceof Error ? error.message : String(error))
     } finally {
       setSavingModel(false)
+    }
+  }
+
+  const saveEditingModelDialog = async (): Promise<void> => {
+    const draft = editingModel
+    if (!draft) return
+    const modelId = draft.model.trim()
+    const baseUrl = draft.baseUrl.trim()
+    if (!modelId) {
+      setEditingModelResult('请填写模型标识')
+      return
+    }
+    if (!baseUrl) {
+      setEditingModelResult('请填写服务地址')
+      return
+    }
+    const userContextLength = parseContextInput(draft.context)
+    if (userContextLength === null) {
+      setEditingModelResult('上下文窗口需为 ≥ 1024 的整数（Token），或留空跟随服务端')
+      return
+    }
+    const existing = customModels.find((item) => item.connectionId === draft.connectionId)
+    if (!existing) {
+      setEditingModelResult('未找到该模型配置，可能已被删除')
+      return
+    }
+    setSavingEditingModel(true)
+    setEditingModelResult('')
+    try {
+      const pending: ModelConfig = {
+        ...existing,
+        baseUrl,
+        model: modelId,
+        userContextLength,
+        // 清空旧值，由下方重新推导，避免残留过期窗口。
+        contextLength: undefined,
+        maxContextLength: undefined
+      }
+      const next: ModelConfig = userContextLength
+        ? { ...pending, contextLength: userContextLength, maxContextLength: userContextLength }
+        : await (async () => {
+            const context = await window.localAgent.model.context(pending)
+            return {
+              ...pending,
+              contextLength: context.contextLength > 0 ? context.contextLength : undefined,
+              maxContextLength: context.maxContextLength > 0 ? context.maxContextLength : undefined
+            }
+          })()
+      await window.localAgent.credentials.setModelApiKey(draft.connectionId, draft.apiKey.trim())
+      saveCustomModel(next)
+      // 被编辑的正是当前使用中的模型时，同步刷新全局模型。
+      const latest = useAppStore.getState()
+      if (latest.model.connectionId === draft.connectionId) {
+        setModel({ ...next, apiKey: draft.apiKey.trim() || undefined })
+      }
+      closeEditModelDialog()
+      void discover()
+    } catch (error) {
+      setEditingModelResult(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSavingEditingModel(false)
     }
   }
 
@@ -1228,16 +1352,31 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
                 <div className="model-row-actions">
                   {row.active && <span className="model-current">当前使用</span>}
                   {row.kind === 'custom' && (
-                    <button
-                      className="icon-button"
-                      title="删除模型"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        void removeCustomModel(row.connectionId!)
-                      }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    <>
+                      <button
+                        className="icon-button"
+                        title="编辑模型"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          const item = customModels.find(
+                            (candidate) => candidate.connectionId === row.connectionId
+                          )
+                          if (item) void openEditModelDialog(item)
+                        }}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        title="删除模型"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void removeCustomModel(row.connectionId!)
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
                   )}
                 </div>
               </article>
@@ -1386,6 +1525,23 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
                 }
               />
             </label>
+            <label className="field-label">
+              上下文窗口（Token），可留空
+              <input
+                type="number"
+                min={1024}
+                step={1024}
+                value={modelDialog.context}
+                onChange={(event) =>
+                  setModelDialog({ ...modelDialog, context: event.target.value })
+                }
+                placeholder="留空 = 自动探测服务端窗口"
+              />
+            </label>
+            <small className="model-dialog-note">
+              模型真实上下文上限服务端通常不上报（如 Qwen4 支持 1M 但服务只报启动值）；
+              留空时跟随服务端探测值，填写后以手动值为准。
+            </small>
             {modelDialogResult && <div className="model-dialog-error">{modelDialogResult}</div>}
             <div className="form-actions">
               <button className="ghost-button" onClick={closeModelDialog}>
@@ -1403,6 +1559,110 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           </div>
         </div>
       )}
+
+      {editingModel && (() => {
+        const existing = customModels.find(
+          (item) => item.connectionId === editingModel.connectionId
+        )
+        const effectiveContext = existing?.userContextLength || existing?.contextLength || 0
+        const contextSource = existing?.userContextLength
+          ? '手动设置'
+          : effectiveContext > 0
+            ? '服务端探测'
+            : '未知'
+        return (
+          <div className="skill-editor-overlay model-dialog-overlay">
+            <div className="skill-editor model-dialog">
+              <header>
+                <strong>编辑模型</strong>
+                <button className="icon-button" onClick={closeEditModelDialog} title="关闭">
+                  <X size={14} />
+                </button>
+              </header>
+              <small className="model-dialog-note">
+                兼容 OpenAI API（本地 LM Studio / llama.cpp 或远程服务）
+              </small>
+              <label className="field-label">
+                服务地址
+                <input
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={editingModel.baseUrl}
+                  onChange={(event) =>
+                    setEditingModel({ ...editingModel, baseUrl: event.target.value })
+                  }
+                  placeholder="http://127.0.0.1:1234/v1"
+                />
+              </label>
+              <label className="field-label">
+                模型标识
+                <input
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={editingModel.model}
+                  onChange={(event) =>
+                    setEditingModel({ ...editingModel, model: event.target.value })
+                  }
+                  placeholder="服务提供的模型名"
+                />
+              </label>
+              <label className="field-label">
+                密钥，可留空
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={editingModel.apiKey}
+                  onChange={(event) =>
+                    setEditingModel({ ...editingModel, apiKey: event.target.value })
+                  }
+                />
+              </label>
+              <label className="field-label">
+                上下文窗口（Token），可留空
+                <input
+                  type="number"
+                  min={1024}
+                  step={1024}
+                  value={editingModel.context}
+                  onChange={(event) =>
+                    setEditingModel({ ...editingModel, context: event.target.value })
+                  }
+                  placeholder="留空 = 跟随服务端探测值"
+                />
+              </label>
+              <small className="model-dialog-note">
+                {effectiveContext > 0
+                  ? `当前生效：${formatContextTokens(effectiveContext)}（${contextSource}）；留空恢复跟随服务端，填写后以手动值为准。`
+                  : '当前未探测到上下文窗口；留空跟随服务端，填写后以手动值为准。'}
+              </small>
+              {editingModelResult && (
+                <div className="model-dialog-error">{editingModelResult}</div>
+              )}
+              <div className="form-actions">
+                <button className="ghost-button" onClick={closeEditModelDialog}>
+                  取消
+                </button>
+                <button
+                  className="primary-button"
+                  disabled={
+                    savingEditingModel ||
+                    !editingModel.model.trim() ||
+                    !editingModel.baseUrl.trim()
+                  }
+                  onClick={() => void saveEditingModelDialog()}
+                >
+                  {savingEditingModel ? (
+                    <LoaderCircle size={15} className="spin" />
+                  ) : (
+                    <Save size={15} />
+                  )}
+                  保存修改
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {editingSkill && (
         <div className="skill-editor-overlay">

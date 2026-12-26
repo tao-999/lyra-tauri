@@ -271,7 +271,7 @@ fn build_system_prompt(request: &Value) -> String {
     let permission_line = format!("当前权限模式：{permission_mode}。{model_tool_scope_instruction}");
     let body_parts: Vec<Option<&str>> = vec![
         Some("你是运行在个人电脑中的 Lyra。当前为自主 Agent 模式：程序不规定理解、Tasks 或执行阶段，也不强制建立任务清单。update_tasks 与当前权限允许的其他工具从首轮起全部开放，请依据用户目标自行决定是否建立清单、调用顺序和结束时机。"),
-        Some("只处理最后一个 <current_task>，历史内容仅作参考，禁止重新执行已经完成的旧任务。"),
+        Some("只处理最后一个 <current_task>；紧随其后的 <user_guidance>（用户补充）与它同属当前任务，必须一并处理，不得当作已完成旧请求搁置。更早的已完成记录仅作参考，禁止重新执行已经完成的旧任务。"),
         Some("最近若干轮对话与工具记录已随上下文连续携带在 <current_task> 之前，请直接依据上下文引用，无需 grep 会话历史。"),
         Some(workspace_line.as_str()),
         // 分钟级时间戳与实时文件清单都不得写入 system 消息：它们会破坏后端逐位比较的
@@ -1279,27 +1279,16 @@ async fn run_agent(
         tracker.reset_round();
 
         // 轮次间消费引导队列：注入 <user_guidance> 后重新请求。
+        // 先清打断闩锁再排空：轮次间隙到达的补充已在此注入；闩锁若残留，
+        // 本轮流式会在第一次迭代就空打断一次。轮中到达的补充会重新置位闩锁。
+        state.guidance_flag(&request_id).store(false, Ordering::SeqCst);
         let guidance = drain_guidance(&state, &request_id);
         if !guidance.is_empty() {
             inject_guidance_messages(&mut messages, &guidance);
         }
 
-        // 请求前上下文瘦身：缩窗切换（同会话上次窗口更大）或真实占用超 85% 时，
-        // 把老轮次工具结果换成归档占位符——问答正文、任务快照、最新思考全保留。
-        // 以服务端真实 usage 为准（与 should_compact_context 同阈值同源）。
-        let real_used = tracker.latest_context_state()
-            .filter(|s| !s.get("estimated").and_then(Value::as_bool).unwrap_or(false))
-            .and_then(|s| s.get("usedTokens").and_then(Value::as_u64));
-        let evicted = crate::llm::evict_context_before_request(&mut messages, &model, &conversation_key, real_used);
-        if evicted > 0 {
-            emit_agent_event(app, state, &request_id, json!({
-                "type": "status",
-                "title": "上下文瘦身 · 老工具结果已归档",
-                "content": format!("最近轮次之外的 {evicted} 条工具结果已替换为归档占位符（带工具名与参数指路，需要时可重新调用获取）；用户消息、AI 正文与任务快照全部保留。")
-            }));
-        }
-
-        // 请求前整理：上一轮超过 85% 窗口时先压缩再发请求。
+        // 请求前上下文压缩（唯一触发点）：上一轮真实占用达到 85% 时先压缩再发请求。
+        // 瘦身逻辑已整体移除——上下文压力只由这一条 85% 压缩逻辑管理。
         if tracker.compaction_pending {
             compact_before_next_model_request(app, state, &request_id, &mut messages, &model, &mut tracker, stop_flag.clone()).await;
         }
@@ -1397,6 +1386,7 @@ async fn run_agent(
                 emit_agent_event(app, state_clone, &request_id, json!({ "type": "context", "usage": tracker.visible_usage(), "contextState": context_state }));
             }
         };
+        let guidance_flag = state.guidance_flag(&request_id);
         let stream_result = match crate::llm::stream_chat_completion(
             &model,
             &request_messages,
@@ -1405,6 +1395,7 @@ async fn run_agent(
             None,
             "auto",
             stop_flag.clone(),
+            Some(&guidance_flag),
             &mut move |content| {
                 emit_agent_event(&chunk_app, state_clone, &chunk_id, json!({ "type": "chunk", "content": content }));
             },
@@ -1479,6 +1470,29 @@ async fn run_agent(
                 messages.push(partial);
             }
             return Ok(tracker.visible_usage());
+        }
+        // 用户补充消息打断生成：注入补充并原地重发本轮。先清闩锁再排空，
+        // 排空期间新到的补充会重新置位闩锁，由下一轮流式继续消费；
+        // 排空为空（竞态）时落回正常流程，部分输出由后续逻辑照常入账。
+        if stream_result.guidance_interrupted {
+            state.guidance_flag(&request_id).store(false, Ordering::SeqCst);
+            let guidance = drain_guidance(&state, &request_id);
+            if !guidance.is_empty() {
+                if !stream_result.content.is_empty() || !stream_result.reasoning.is_empty() {
+                    let mut partial = json!({ "role": "assistant", "content": stream_result.content.clone() });
+                    if !stream_result.reasoning.is_empty() {
+                        partial["reasoning_content"] = json!(stream_result.reasoning.clone());
+                    }
+                    messages.push(partial);
+                }
+                inject_guidance_messages(&mut messages, &guidance);
+                emit_agent_event(app, state, &request_id, json!({
+                    "type": "status",
+                    "title": "收到运行中引导 · 立即处理",
+                    "content": "补充消息已送达，已打断当前生成并注入上下文，原地重发一轮。"
+                }));
+                continue;
+            }
         }
         // 实时占用达 85%（服务端实测 prompt+generated）：stream 里已就地打断生成，
         // 用户规则——无论此刻在思考/生成/工具前，只要真实占用过阈值就立刻进压缩逻辑。
@@ -1599,7 +1613,7 @@ async fn run_agent(
         // 旧思考瘦身已整体移除（原 per-round strip_old_reasoning + evict 内调用）：
         // 渲染层的事件流永远展示完整思考块，模型上下文每轮打洞只会无谓丢失旧推理
         // 记忆、助长重复探索，占位符「（前轮思考已省略）」还会被本地模型当成范本
-        // 模仿输出、逐轮自我强化。窗口压力交给工具结果归档 / 85% 整理 / 滑动窗口。
+        // 模仿输出、逐轮自我强化。窗口压力交给 85% 整理 / 滑动窗口。
 
         // 用户可配置的最小读取行数：read_file 区间不足时以中点为锚自动扩展（对齐 agent.ts readMinimumLines）。
         let minimum_read_lines = request
@@ -2053,6 +2067,9 @@ pub fn agent_guide(state: State<AppState>, app: AppHandle, request: Value) -> Re
             queue.remove(0);
         }
     }
+    // 置位打断闩锁：流式循环在下次迭代顶部消费，立即打断当前生成，
+    // 不再等轮次边界——用户补充消息送达即处理。
+    state.guidance_flag(&request_id).store(true, Ordering::SeqCst);
     send(&app, &request_id, json!({
         "type": "guidance",
         "title": "收到运行中引导",

@@ -77,6 +77,12 @@ export type ModelConfig = {
   connectionId?: string
   contextLength?: number
   maxContextLength?: number
+  /**
+   * 用户手动声明的模型上下文窗口（Token）。设置后为最高优先级：
+   * contextLength / maxContextLength 会同步为该值，且服务端探测不再覆盖；
+   * 留空（undefined）表示跟随服务端探测值。
+   */
+  userContextLength?: number
   /** 本地服务元数据确认的视觉能力；undefined = 未知，不会因此禁用图片附件或 read_image。 */
   supportsVision?: boolean
   thinkingMode?: ThinkingMode
@@ -105,6 +111,8 @@ export type ModelOption = {
   connectionId?: string
   contextLength?: number
   maxContextLength?: number
+  /** 用户手动声明的上下文窗口；透传给请求模型，避免下拉切换时丢失手动值。 */
+  userContextLength?: number
   reasoningOptions?: PublicReasoningOption[]
   defaultReasoningOption?: PublicReasoningOption
   /** 服务端元数据确认的是否支持图片输入；undefined 表示未知，不当作不支持。 */

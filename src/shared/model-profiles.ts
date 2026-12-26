@@ -30,6 +30,16 @@ export function isLmStudioEndpoint(model: Pick<ModelConfig, 'baseUrl'>): boolean
   return /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost):1234(?:\/|$)/i.test(model.baseUrl)
 }
 
+/** 回环地址即本地推理服务（端口不固定）；本地端点的探测窗口可以保留在配置里。 */
+export function isLocalEndpoint(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLocaleLowerCase().replace(/^\[|\]$/g, '')
+    return host === 'localhost' || host === '::1' || host.startsWith('127.')
+  } catch {
+    return false
+  }
+}
+
 export function isTokenHubHy3Model(
   model: Pick<ModelConfig, 'provider' | 'baseUrl' | 'model'>
 ): boolean {
@@ -65,8 +75,22 @@ export function knownRemoteModelContext(
 
 export function applyKnownRemoteModelProfile(model: ModelConfig): ModelConfig {
   const context = knownRemoteModelContext(model)
+  // 用户手动声明的上下文窗口：最高优先级，生效窗口同步为该值，任何路径都不得清空。
+  if (model.userContextLength && model.userContextLength > 0) {
+    return {
+      ...model,
+      contextLength: model.userContextLength,
+      maxContextLength: model.userContextLength
+    }
+  }
   if (!context) {
-    if (model.provider === 'openai' && model.connectionId) {
+    // 远程 openai 端点由服务端自行管理窗口，客户端不预算；
+    // 本地端点（回环地址）保留已探测的真实窗口，使「未手动设置 = 跟随服务端」成立。
+    if (
+      model.provider === 'openai' &&
+      model.connectionId &&
+      !isLocalEndpoint(model.baseUrl)
+    ) {
       return {
         ...model,
         contextLength: undefined,

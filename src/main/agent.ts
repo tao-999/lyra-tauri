@@ -3560,7 +3560,7 @@ export async function runAgent(
   const systemPrompt = [
     request.instructions,
     '你是运行在个人电脑中的 Lyra。当前为自主 Agent 模式：程序不规定理解、Tasks 或执行阶段，也不强制建立任务清单。update_tasks 与当前权限允许的其他工具从首轮起全部开放，请依据用户目标自行决定是否建立清单、调用顺序和结束时机。',
-    '只处理最后一个 <current_task>，历史内容仅作参考，禁止重新执行已经完成的旧任务。',
+    '只处理最后一个 <current_task>；紧随其后的 <user_guidance>（用户补充）与它同属当前任务，必须一并处理，不得当作已完成旧请求搁置。更早的已完成记录仅作参考，禁止重新执行已经完成的旧任务。',
     request.continuousContext !== false
       ? '最近若干轮对话与工具记录已随上下文连续携带在 <current_task> 之前，请直接依据上下文引用，无需 grep 会话历史。'
       : '',

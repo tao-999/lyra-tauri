@@ -20,6 +20,9 @@ pub struct StreamResult {
     /// 流式期间服务端实测占用（live prompt+generated）达到压缩阈值（≥85%）：
     /// 生成已被就地打断，agent 循环必须先执行压缩再原地重发本轮。
     pub compaction_required: bool,
+    /// 流式期间用户补充消息（agent:guide）到达：生成已被就地打断，
+    /// agent 循环应注入补充并原地重发本轮。
+    pub guidance_interrupted: bool,
 }
 
 fn text_field(value: &Value) -> Option<String> {
@@ -659,138 +662,6 @@ pub fn model_limit_tokens(model: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-// ── 请求前上下文瘦身：老轮次工具结果换归档占位符 ─────────────────────────────
-// 工具结果是上下文 token 大头且可从磁盘/网络再生；问答正文、任务快照是骨架，全保留。
-// 只换 tool 消息的 content（tool_call_id 配对不动），协议始终合法。
-
-fn model_window_marks() -> &'static Mutex<HashMap<String, u64>> {
-    static MARKS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-    MARKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 工具调用摘要：优先取 path/pattern/command/url/query 之一，缺省序列化截断。
-fn tool_call_brief(args: &Value) -> String {
-    let detail = ["path", "pattern", "command", "url", "query"]
-        .iter()
-        .filter_map(|key| args.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .find(|value| !value.is_empty())
-        .unwrap_or("");
-    let text = if detail.is_empty() {
-        serde_json::to_string(args).unwrap_or_default()
-    } else {
-        detail.to_string()
-    };
-    text.chars().take(120).collect()
-}
-
-/// 把最近 keep_recent_rounds 轮之外的工具结果替换为归档占位符，返回换芯条数。
-/// 轮次以「带 tool_calls 的 assistant 消息」为界从尾部倒数；已归档的跳过（幂等）。
-/// 网页类结果（search_web/fetch）不好精确重读，额外保留开头摘录当结论线索。
-pub fn evict_stale_tool_results(messages: &mut Vec<Value>, keep_recent_rounds: usize) -> usize {
-    // tool_call_id → (工具名, 参数摘要)，供占位符指路。
-    let mut call_index: HashMap<String, (String, String)> = HashMap::new();
-    for message in messages.iter() {
-        if message.get("role").and_then(Value::as_str) != Some("assistant") {
-            continue;
-        }
-        let Some(calls) = message.get("tool_calls").and_then(Value::as_array) else { continue };
-        for call in calls {
-            let id = call.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            // Tauri 扁平格式 {"id","name","arguments"}；兼容 OpenAI 嵌套 {"function":{...}}。
-            let name = call
-                .get("name")
-                .and_then(Value::as_str)
-                .or_else(|| call.get("function").and_then(|f| f.get("name")).and_then(Value::as_str))
-                .unwrap_or("tool")
-                .to_string();
-            let args = call
-                .get("arguments")
-                .or_else(|| call.get("function").and_then(|f| f.get("arguments")))
-                .cloned()
-                .unwrap_or(json!({}));
-            call_index.insert(id, (name, tool_call_brief(&args)));
-        }
-    }
-
-    let mut rounds_from_end = 0usize;
-    let mut evicted = 0usize;
-    for index in (0..messages.len()).rev() {
-        let role = messages[index].get("role").and_then(Value::as_str).unwrap_or_default();
-        if role == "assistant"
-            && messages[index]
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .map(|items| !items.is_empty())
-                .unwrap_or(false)
-        {
-            rounds_from_end += 1;
-            continue;
-        }
-        if role != "tool" || rounds_from_end <= keep_recent_rounds {
-            continue;
-        }
-        let content = messages[index].get("content").and_then(Value::as_str).unwrap_or_default();
-        // 幂等：已换芯的不再处理。
-        if content.starts_with("[已归档]") {
-            continue;
-        }
-        let id = messages[index].get("tool_call_id").and_then(Value::as_str).unwrap_or_default().to_string();
-        let (name, brief) = call_index
-            .remove(&id)
-            .unwrap_or_else(|| ("tool".to_string(), String::new()));
-        let placeholder = if matches!(name.as_str(), "fetch" | "search_web") {
-            let excerpt: String = content.trim().chars().take(300).collect();
-            format!("[已归档] {name} {brief}\n结论摘录：{excerpt}\n……（全文已归档；仅当收尾结论确实依赖该结果时才重新调用对应工具。）")
-        } else {
-            format!("[已归档] {name} {brief}\n全文已归档，结论以现有上下文为准；仅当收尾结论确实依赖该结果时才重新调用对应工具。")
-        };
-        if let Some(object) = messages[index].as_object_mut() {
-            object.insert("content".into(), json!(placeholder));
-            evicted += 1;
-        }
-    }
-    evicted
-}
-
-/// 请求前上下文瘦身统一入口：同会话窗口缩小的「缩窗切换」或真实占用超 85% 时，
-/// 把老轮次工具结果换成归档占位符——问答正文、任务快照、最新思考全保留。
-/// 换芯会打断中段前缀缓存（一次 miss），所以只在阈值/切换时批量做，平时不动。
-///
-/// real_used：服务端真实 prompt+completion（非估算）。有则用真实值判 85% 阈值
-/// （与 should_compact_context 同源）——中文按 1 token/字估算虚高约 1.5 倍，
-/// 纯估算会让阈值在真实 ~57% 就误触发；无真实值（首轮/估算轮）时用估算兜底。
-pub fn evict_context_before_request(messages: &mut Vec<Value>, model: &Value, conversation_key: &str, real_used: Option<u64>) -> usize {
-    let limit = model_limit_tokens(model);
-    if limit == 0 {
-        return 0;
-    }
-    // 缩窗检测：同会话上次记录的窗口更大 → 本次是切换到了更小的模型。
-    let mut shrunk = false;
-    if !conversation_key.is_empty() {
-        let mut marks = model_window_marks().lock().unwrap();
-        match marks.get(conversation_key) {
-            Some(previous) if *previous > limit => shrunk = true,
-            _ => {}
-        }
-        marks.insert(conversation_key.to_string(), limit);
-    }
-    let threshold = limit / 100 * 85;
-    let over = match real_used {
-        Some(used) => used > threshold,
-        // 没有实测占用就不动老工具结果：估算曾把中文按 1 tok/字计（实测
-        // 0.75），虚高 33% 导致真实占用 ~65% 就误触发归档。上下文判定只认
-        // 服务端实测；本轮请求发出后 live/usage 会给出精确值。
-        None => false,
-    };
-    if !shrunk && !over {
-        return 0;
-    }
-    // 缩窗切换时 KV 反正全废，多留一轮原文；常规阈值路径留三轮。
-    let evicted = evict_stale_tool_results(messages, if shrunk { 2 } else { 3 });
-    evicted
-}
-
 /// 上下文整理（对齐 compactContextEpoch）：在现有历史尾部追加整理指令，
 /// 让服务端前缀缓存全程命中；返回（摘要、usage、归档文本）。
 pub async fn compact_context_epoch(
@@ -820,6 +691,7 @@ pub async fn compact_context_epoch(
         Some(target_tokens),
         "auto",
         stop_flag,
+        None,
         &mut |_| {},
         &mut |_| {},
         &mut |_| {},
@@ -1503,6 +1375,7 @@ pub async fn stream_chat_completion(
     max_output_tokens: Option<u64>,
     tool_choice: &str,
     stop_flag: Arc<AtomicBool>,
+    guidance_flag: Option<&Arc<AtomicBool>>,
     on_chunk: &mut (dyn FnMut(&str) + Send + '_),
     on_reasoning: &mut (dyn FnMut(&str) + Send + '_),
     mut on_usage_progress: &mut (dyn FnMut(Value) + Send + '_),
@@ -1739,6 +1612,7 @@ pub async fn stream_chat_completion(
         usage: None,
         parse_error: None,
         compaction_required: false,
+        guidance_interrupted: false,
     };
     // index → 已聚合的工具调用（id/name/arguments 分片拼接）。
     let mut tool_slots: Vec<(String, String, String)> = Vec::new();
@@ -1849,7 +1723,17 @@ pub async fn stream_chat_completion(
     // 循环马上执行压缩，压缩后原地重发本轮。
     let context_limit_tokens = model_limit_tokens(model);
     let mut compaction_required = false;
+    let mut guidance_interrupted = false;
     loop {
+        // 用户补充消息打断：agent:guide 置位闩锁后，在每次循环迭代顶部消费。
+        // chunk 密集时逐 chunk 响应；prefill 空窗期由 0.5s ticker 驱动迭代，
+        // 最迟半秒内打断。打断后由 agent 循环注入补充并原地重发本轮。
+        if let Some(flag) = guidance_flag {
+            if flag.load(Ordering::SeqCst) {
+                guidance_interrupted = true;
+                break;
+            }
+        }
         tokio::select! {
             chunk = stream.next() => {
                 let Some(chunk) = chunk else { break };
@@ -2058,9 +1942,12 @@ pub async fn stream_chat_completion(
                     )
                 };
                 emit_progress(output_tokens, prompt, cached, prefill_tok_s, tok_s, prefill_progress, &mut on_usage_progress);
+                // 压缩中断判定与环同源：用刚上报给环的同一分子（prompt + output_tokens），
+                // 而不是 live.0 + live.1。环在 reading 阶段把输出记 0，若这里仍加 live.1，
+                // 就会出现「环显示 79% 却触发压缩」的口径错位。同一个值、同一个 85% 判断。
                 if context_limit_tokens > 0
                     && live.0 > 0
-                    && (live.0 + live.1) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
+                    && (prompt + output_tokens) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
                 {
                     compaction_required = true;
                     break;
@@ -2131,8 +2018,10 @@ pub async fn stream_chat_completion(
                             progress,
                             &mut on_usage_progress,
                         );
+                        // 压缩中断判定与环同源：用刚上报给环的同一分子（live.0 + output），
+                        // reading 阶段 output=0，与环显示保持一致，杜绝「环未到 85% 却触发」。
                         if context_limit_tokens > 0
-                            && (live.0 + live.1) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
+                            && (live.0 + output) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
                         {
                             compaction_required = true;
                             break;
@@ -2143,6 +2032,7 @@ pub async fn stream_chat_completion(
         }
     }
     result.compaction_required = compaction_required;
+    result.guidance_interrupted = guidance_interrupted;
     finish(result, &mut tool_slots, started_at)
 }
 
@@ -2197,6 +2087,7 @@ pub async fn complete_once(
         max_output_tokens,
         "auto",
         Arc::new(AtomicBool::new(false)),
+        None,
         &mut |_| {},
         &mut |_| {},
         &mut |_| {},

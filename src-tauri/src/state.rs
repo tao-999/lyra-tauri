@@ -37,6 +37,9 @@ pub struct AppState {
     pub stop_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// 重复打断闩锁：interrupt-repetition 置位，流式循环消费。
     pub repetition_interrupts: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// 引导打断闩锁：agent:guide 置位，流式循环在每次迭代顶部消费——
+    /// 用户运行中补充消息到达时立即打断当前生成，注入补充后原地重发。
+    pub guidance_interrupts: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// agent 引导队列（agent:guide 注入，循环在轮次间消费）。
     pub guidance_queues: Arc<Mutex<HashMap<String, Arc<Mutex<Vec<serde_json::Value>>>>>>,
     /// agent 审批等待：approvalId → oneshot 发送端。
@@ -62,6 +65,7 @@ impl AppState {
             pending_open_paths: Arc::new(Mutex::new(Vec::new())),
             stop_flags: Arc::new(Mutex::new(HashMap::new())),
             repetition_interrupts: Arc::new(Mutex::new(HashMap::new())),
+            guidance_interrupts: Arc::new(Mutex::new(HashMap::new())),
             guidance_queues: Arc::new(Mutex::new(HashMap::new())),
             approval_senders: Arc::new(Mutex::new(HashMap::new())),
             live_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -87,6 +91,14 @@ impl AppState {
             .clone()
     }
 
+    pub fn guidance_flag(&self, request_id: &str) -> Arc<AtomicBool> {
+        let mut flags = self.guidance_interrupts.lock().unwrap();
+        flags
+            .entry(request_id.to_string())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    }
+
     pub fn take_repetition(&self, request_id: &str) -> bool {
         self.repetition_interrupts
             .lock()
@@ -99,6 +111,7 @@ impl AppState {
     pub fn clear_stop_flag(&self, request_id: &str) {
         self.stop_flags.lock().unwrap().remove(request_id);
         self.repetition_interrupts.lock().unwrap().remove(request_id);
+        self.guidance_interrupts.lock().unwrap().remove(request_id);
     }
 
     /// 向运行中 agent 的会话缓冲追加事件（环形，超限丢最旧）。

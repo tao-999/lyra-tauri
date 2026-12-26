@@ -2040,12 +2040,16 @@ export function ChatPanel(): React.JSX.Element {
   const thinkingMode = conversation?.thinkingMode ?? 'auto'
   const reasoningEffort = conversation?.reasoningEffort ?? 'xhigh'
   const lmContextState = useMemo(() => {
-    // 取最新一条 contextState：估算值（如刚压缩完上下文）也展示，避免环形指示长期停在旧的实测值上。
+    // 取最新一条 contextState。分子（usedTokens）与分母（limitTokens）都取服务端同步值：
+    // 分母优先用 contextState 携带的 limitTokens（后端 model_limit_tokens 同值，与压缩
+    // 触发判定同源），渲染层配置值仅在服务端未给出时兑底——避免环与触发判定各用
+    // 一个分母，出现「环显示未到 85% 却触发压缩」的口径错位。
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const state = messages[index].contextState
       if (!state) continue
+      const serverLimit = state.limitTokens || 0
       const currentModelLimit = model.contextLength || model.maxContextLength || 0
-      const limit = currentModelLimit > 0 ? currentModelLimit : state.limitTokens
+      const limit = serverLimit > 0 ? serverLimit : currentModelLimit
       if (limit > 0) {
         return {
           usedTokens: state.usedTokens,
@@ -2079,7 +2083,11 @@ export function ChatPanel(): React.JSX.Element {
         // 保守默认值（8192）不得覆盖已探测到的真实窗口：Basalt 加载期间
         // /v1/models 省略 context_length，探测会落回默认值。
         const conservative = inspected.source === '保守默认值'
+        // 用户手动声明的上下文窗口优先：服务端探测值不得覆盖手动值，
+        // 但能力探测（视觉 / 思考档位）仍照常回写。
+        const userOverride = Boolean(target.userContextLength && target.userContextLength > 0)
         const hasValidContext =
+          !userOverride &&
           Number.isFinite(contextLength) &&
           contextLength > 0 &&
           (!conservative || !(Number(target.contextLength || 0) > 0))
@@ -2215,13 +2223,16 @@ export function ChatPanel(): React.JSX.Element {
         item.baseUrl === current.baseUrl
     )
     // 清单里的上下文缺失（保守默认值已留空）时保留当前已探测的真实窗口，
-    // 不要用 undefined / 8192 覆盖。
-    const matchedContextLength =
-      typeof matched?.contextLength === 'number' && matched.contextLength > 0
+    // 不要用 undefined / 8192 覆盖。用户手动声明的窗口同样不被清单覆盖。
+    const userOverride = Boolean(current.userContextLength && current.userContextLength > 0)
+    const matchedContextLength = userOverride
+      ? current.contextLength
+      : typeof matched?.contextLength === 'number' && matched.contextLength > 0
         ? matched.contextLength
         : current.contextLength
-    const matchedMaxContextLength =
-      typeof matched?.maxContextLength === 'number' && matched.maxContextLength > 0
+    const matchedMaxContextLength = userOverride
+      ? current.maxContextLength
+      : typeof matched?.maxContextLength === 'number' && matched.maxContextLength > 0
         ? matched.maxContextLength
         : current.maxContextLength
     if (
@@ -2462,6 +2473,7 @@ export function ChatPanel(): React.JSX.Element {
         connectionId: item.connectionId,
         contextLength: item.contextLength,
         maxContextLength: item.maxContextLength,
+        userContextLength: item.userContextLength,
         reasoningOptions: item.reasoningOptions,
         defaultReasoningOption: item.defaultReasoningOption
       }))
@@ -2480,6 +2492,7 @@ export function ChatPanel(): React.JSX.Element {
             connectionId: model.connectionId,
             contextLength: model.contextLength,
             maxContextLength: model.maxContextLength,
+            userContextLength: model.userContextLength,
             reasoningOptions: model.reasoningOptions,
             defaultReasoningOption: model.defaultReasoningOption
           },
@@ -3884,6 +3897,7 @@ export function ChatPanel(): React.JSX.Element {
                     connectionId: selected.connectionId,
                     contextLength: selected.contextLength,
                     maxContextLength: selected.maxContextLength,
+                    userContextLength: selected.userContextLength,
                     reasoningOptions: selected.reasoningOptions,
                     defaultReasoningOption: selected.defaultReasoningOption
                   })
