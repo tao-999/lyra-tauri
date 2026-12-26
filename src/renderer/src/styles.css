@@ -1605,14 +1605,6 @@ div.markdown-code-block > pre {
   opacity: 0.5;
 }
 
-.context-ring-tip-hint {
-  margin-top: 2px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 10px;
-}
-
 @keyframes context-ring-compacting-pulse {
   50% {
     opacity: 0.35;

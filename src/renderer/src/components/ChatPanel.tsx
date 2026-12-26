@@ -1352,7 +1352,6 @@ function ContextRing({
         {compacting && <span className="context-ring-compacting">正在整理上下文…</span>}
         <span>{estimated ? '≈' : ''}已用 {used.toLocaleString()} Token</span>
         <span>总量 {limit.toLocaleString()} Token（{Math.round(limit / 1024)}K）</span>
-        {onCompact && !compacting && <span className="context-ring-tip-hint">点右上角按钮可立即手动压缩</span>}
       </span>
     </span>
   )
