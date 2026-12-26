@@ -957,12 +957,33 @@ pub fn strip_stale_turn_boundaries(messages: &mut Vec<Value>) {
     }
 }
 
+/// 「上一轮被中断」占位文本——运行时注记，非模型输出。
+/// 旧文案「该任务已结束，等待新指令」太像回复模板：它在上下文里累积
+/// 多次后，模型会在工具序列收尾时把它原样复读当自己的回复
+/// （reasoning 0 直接 echo），用户看到的就是"突然停止"。
+pub const INTERRUPT_PLACEHOLDER: &str = "（系统注记：上一轮在工具步骤处被中断，未产生回复。此注记由运行时插入，非模型输出，勿在回复中复述本句。）";
+
 /// 账本尾部若停在孤立的 tool 结果（上轮被中断），补一条 assistant 占位保证协议合法
 /// （对齐 closeDanglingToolTurn）。
 pub fn close_dangling_tool_turn(messages: &mut Vec<Value>) {
     if messages.last().and_then(|message| message.get("role")).and_then(Value::as_str) == Some("tool") {
-        messages.push(json!({ "role": "assistant", "content": "（上一轮在工具步骤处被停止，该任务已结束，等待新指令。）" }));
+        messages.push(json!({ "role": "assistant", "content": INTERRUPT_PLACEHOLDER }));
     }
+}
+
+/// 清掉账本里的旧中断占位（新旧文案都匹配）：上下文里留多条会放大
+/// "回复模板"效应，模型更倾向复述。清完后 close_dangling_tool_turn
+/// 会按需在当前尾部重新补一条。
+pub fn strip_stale_interrupt_placeholders(messages: &mut Vec<Value>) {
+    messages.retain(|message| {
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            return true;
+        }
+        match message.get("content").and_then(Value::as_str) {
+            Some(content) => !(content.starts_with('（') && content.contains("工具步骤处被")),
+            None => true,
+        }
+    });
 }
 
 /// 与 Electron 版 samplingBodyParams 等价：按字段下发采样参数，缺省即不发送。

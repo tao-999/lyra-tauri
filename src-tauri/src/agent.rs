@@ -1178,6 +1178,7 @@ async fn run_agent(
             object.insert("content".into(), json!(system_prompt));
         }
         crate::llm::strip_stale_turn_boundaries(&mut ledger);
+        crate::llm::strip_stale_interrupt_placeholders(&mut ledger);
         crate::llm::close_dangling_tool_turn(&mut ledger);
         ledger.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
         ledger.push(current_task_message);
