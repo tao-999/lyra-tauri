@@ -1559,10 +1559,12 @@ div.markdown-code-block > pre {
 }
 
 /* 开关改由 React 状态驱动（.tip-open）：环/气泡 onMouseEnter/Leave + 150ms
-   延迟关闭，鼠标 crossing 死区不闪断；tip 本体 pointer-events:none，
-   仅压缩按钮与底部桥接条恢复交互。 */
+   延迟关闭，鼠标 crossing 死区不闪断。tip 关闭时 pointer-events:none 不挡
+   鼠标；打开后恢复 auto——否则指针穿透 tip 正文落到背景元素上，ring 的
+   mouseleave 把 relatedTarget 判成环外，气泡照样闪断。 */
 .context-ring.tip-open .context-ring-tip {
   display: flex;
+  pointer-events: auto;
 }
 
 .context-ring-tip strong {
@@ -1586,8 +1588,7 @@ div.markdown-code-block > pre {
   animation: context-ring-compacting-pulse 1.1s ease-in-out infinite;
 }
 
-/* 手动压缩按钮：嵌在 tip 气泡头部（标题行右侧），随气泡 hover 出现、可点击；
-   tip 本身 pointer-events:none，仅按钮恢复交互。 */
+/* 手动压缩：裸图标（无边框无底板），嵌在 tip 标题行右侧，悬停变亮。 */
 .context-ring-tip-head {
   display: flex;
   align-items: center;
@@ -1602,18 +1603,16 @@ div.markdown-code-block > pre {
   width: 18px;
   height: 18px;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--panel-2);
+  border: none;
+  background: none;
   color: var(--muted);
   cursor: pointer;
   pointer-events: auto;
-  transition: color 120ms ease, border-color 120ms ease;
+  transition: color 120ms ease;
 }
 
 .context-ring-compact:hover {
   color: var(--text);
-  border-color: var(--accent);
 }
 
 .context-ring-compact:disabled {

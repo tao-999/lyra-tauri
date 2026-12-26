@@ -1389,7 +1389,7 @@ function ContextRing({
                 onCompact()
               }}
             >
-              <Minimize2 size={10} />
+              <Minimize2 size={12} />
             </button>
           )}
         </span>
