@@ -86,7 +86,13 @@ impl StreamRepetitionGuard {
         }
         self.text.push_str(chunk);
         if self.text.len() > 32_000 {
-            let cut = self.text.len() - 32_000;
+            // 截点必须落在 UTF-8 字符边界：中文一字 3 字节，按裸字节切会
+            // panic（is_char_boundary 断言，repetition.rs:90 闪退实锤），
+            // 往前退到最近的边界。
+            let mut cut = self.text.len() - 32_000;
+            while cut > 0 && !self.text.is_char_boundary(cut) {
+                cut -= 1;
+            }
             self.text.drain(..cut);
         }
         self.tokens_since_sample += tokenize(chunk).len();

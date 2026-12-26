@@ -1,6 +1,6 @@
 [package]
 name = "lyra-tauri"
-version = "1.2.2"
+version = "1.2.3"
 description = "Lyra｜你的本地 AI 伙伴（Tauri 版）"
 authors = ["Lyra"]
 edition = "2021"
