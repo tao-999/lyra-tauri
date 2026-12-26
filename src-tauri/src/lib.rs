@@ -32,7 +32,42 @@ fn handle_local_file(uri: &str) -> Result<Vec<u8>, String> {
 
 // —— 启动 ——
 
+// GUI 进程 stderr 不接控制台，panic 消息原本无声无息地丢——写到 exe 同目录
+// lyra-panic.log（系统事件日志里没有 WER 崩溃记录，闪退原因只能靠这里定位）。
+fn install_panic_log() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut text = String::new();
+        match info.payload().downcast_ref::<&str>() {
+            Some(s) => text.push_str(s),
+            None => match info.payload().downcast_ref::<String>() {
+                Some(s) => text.push_str(s),
+                None => text.push_str("(unknown panic payload)"),
+            },
+        }
+        if let Some(location) = info.location() {
+            text.push_str(&format!(
+                "\n  at {}:{}:{}",
+                location.file(),
+                location.line(),
+                location.column()
+            ));
+        }
+        if let Some(thread) = std::thread::current().name() {
+            text.push_str(&format!("\n  thread: {thread}"));
+        }
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("lyra-panic.log")))
+            .unwrap_or_else(|| std::path::PathBuf::from("lyra-panic.log"));
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(file, "[{}] {}", crate::state::now_ms(), text);
+        }
+    }));
+}
+
 pub fn run() {
+    install_panic_log();
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());

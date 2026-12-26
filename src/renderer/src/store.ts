@@ -1270,6 +1270,25 @@ function shouldPersistMessage(message: ChatMessage): boolean {
   return message.role === 'user' || message.status === 'done' || message.status === 'error'
 }
 
+// 流式中的 assistant 消息也实时落盘（节流 2s）：此前只有 done/error 才写，
+// 进程闪退时整轮回复凭空消失。重启后由 settleInterruptedMessage 标记"会话已中断"。
+const lastStreamingPersistAt = new Map<string, number>()
+const STREAMING_PERSIST_INTERVAL_MS = 2000
+
+function shouldPersistStreamingMessage(
+  message: ChatMessage,
+  previous: ChatMessage | undefined
+): boolean {
+  if (message.role !== 'assistant' || message.status !== 'streaming') return false
+  if (previous === message) return false
+  const now = Date.now()
+  if (now - (lastStreamingPersistAt.get(message.id) ?? 0) < STREAMING_PERSIST_INTERVAL_MS) {
+    return false
+  }
+  lastStreamingPersistAt.set(message.id, now)
+  return true
+}
+
 useAppStore.subscribe((state, previousState) => {
   if (!conversationPersistenceReady || state.conversations === previousState.conversations) {
     return
@@ -1294,8 +1313,8 @@ useAppStore.subscribe((state, previousState) => {
       (previousConversation?.messages ?? []).map((message) => [message.id, message])
     )
     const changedMessages = conversation.messages.filter((message) => {
-      if (!shouldPersistMessage(message)) return false
-      return previousMessages.get(message.id) !== message
+      if (shouldPersistMessage(message)) return previousMessages.get(message.id) !== message
+      return shouldPersistStreamingMessage(message, previousMessages.get(message.id))
     })
     if (!persistMetadata && changedMessages.length === 0) continue
     enqueueConversationWrite(conversation.id, async () => {
