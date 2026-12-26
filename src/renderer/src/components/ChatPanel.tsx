@@ -74,6 +74,7 @@ import type {
   AgentPermissionMode,
   ChatAttachment,
   ChatMessage,
+  ComfyWorkflow,
   ComfyWorkflowInspection,
   FileNode,
   ModelConfig,
@@ -98,6 +99,7 @@ import {
   selectedEnabledSkills
 } from '../utils/skill-selection'
 import { countWords } from '../utils/text-count'
+import { toAssetSrc } from '../file-types'
 
 const uid = (): string => crypto.randomUUID()
 const HISTORY_ARCHIVE_MESSAGE_LIMIT = 200
@@ -1001,7 +1003,7 @@ const AgentStepBlock = memo(function AgentStepBlock({
         )}
         <div className="generated-image-grid">
           {block.images.map((image, index) => {
-            const source = image.data || image.thumbnail || ''
+            const source = toAssetSrc(image.data || image.thumbnail || '')
             if (!source) return null
             return (
               <button
@@ -1011,7 +1013,7 @@ const AgentStepBlock = memo(function AgentStepBlock({
                 onContextMenu={(event) => onImageContextMenu(event, image)}
                 title="点击查看大图，右键打开更多操作"
               >
-                <img src={image.thumbnail || source} alt={image.name} />
+                <img src={source} alt={image.name} />
                 <span>{image.name}</span>
               </button>
             )
@@ -1226,7 +1228,9 @@ function AssistantMessageMetaActions({
         // UI 常驻（对齐 Basalt web slot 卡）：预填充/解码两个字段永远显示，
         // 没有值就停留在上一次显示的值（不闪 0）。
         const speed = `预填充 ${progress > 0 && progress < 100 ? `${progress}% · ` : ''}${prefill.toFixed(0)} tok/s · 解码 ${decode.toFixed(0)} tok/s`
-        return `输入 ${usage.promptTokens.toLocaleString()} · 缓存命中 ${(usage.cachedPromptTokens ?? 0).toLocaleString()} · 输出 ${usage.completionTokens.toLocaleString()} · 合计 ${usage.totalTokens.toLocaleString()} · ${speed}${usage.estimated ? ' · 估算' : ''}`
+        // 不显示「合计」：输入/输出已经是本次 Agent Run 的累加值，
+        // 总量只是两者相加的冗余数字，占位不信息。
+        return `输入 ${usage.promptTokens.toLocaleString()} · 缓存命中 ${(usage.cachedPromptTokens ?? 0).toLocaleString()} · 输出 ${usage.completionTokens.toLocaleString()} · ${speed}${usage.estimated ? ' · 估算' : ''}`
       })()
     : ''
 
@@ -1538,7 +1542,7 @@ const MessageCard = memo(function MessageCard({
         message.attachments?.length ? (
           <div className="message-attachments legacy-generated-images">
             {message.attachments.map((attachment, index) => {
-              const source = attachment.data || attachment.thumbnail || ''
+              const source = toAssetSrc(attachment.data || attachment.thumbnail || '')
               return attachment.kind === 'image' && source ? (
                 <button
                   className="generated-image-item"
@@ -1546,7 +1550,7 @@ const MessageCard = memo(function MessageCard({
                   onClick={() => onPreviewImage({ src: source, name: attachment.name })}
                   onContextMenu={(event) => onImageContextMenu(event, attachment)}
                 >
-                  <img src={attachment.thumbnail || source} alt={attachment.name} />
+                  <img src={source} alt={attachment.name} />
                   <span>{attachment.name}</span>
                 </button>
               ) : null
@@ -2415,6 +2419,41 @@ export function ChatPanel(): React.JSX.Element {
       setSelectedComfyWorkflowId(comfyWorkflows[0].id)
     }
   }, [selectedComfyWorkflowId, comfyWorkflows])
+
+  useEffect(() => {
+    // 工作流缓存自愈：持久化 store 里可能存着尺寸字段补齐之前的旧条目
+    // （缺 aspectRatioNodeId/sizeMode/aspectRatioOptions 等节点映射），generate_image
+    // 的尺寸注入全靠这些映射，缺失时参数会静默空转、出图退回工作流保存值。
+    // 挂载时重新发现并按 id 合并，保留用户的 selected* 覆盖项。
+    let active = true
+    void (async () => {
+      try {
+        const discovered = (await window.localAgent.comfy.discoverWorkflows()) as ComfyWorkflow[]
+        if (!active || !discovered.length) return
+        const current = useAppStore.getState().comfyWorkflows
+        const merged = discovered.map((fresh) => {
+          const persisted = current.find((item) => item.id === fresh.id)
+          if (!persisted) return fresh
+          return {
+            ...fresh,
+            selectedModel: persisted.selectedModel,
+            selectedSteps: persisted.selectedSteps,
+            selectedWidth: persisted.selectedWidth,
+            selectedHeight: persisted.selectedHeight,
+            selectedAspectRatio: persisted.selectedAspectRatio,
+            selectedMegapixels: persisted.selectedMegapixels,
+            selectedMultiple: persisted.selectedMultiple
+          }
+        })
+        setComfyWorkflows(merged)
+      } catch {
+        // 发现失败（ComfyUI 未启动等）时保留持久化缓存，Rust 侧节点扫描兜底。
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [setComfyWorkflows])
 
   useEffect(() => {
     if (!imageContextMenu) return

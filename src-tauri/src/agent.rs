@@ -529,24 +529,209 @@ pub fn grep_conversation_history_archive(archive: &[Value], query: &str, limit: 
     blocks.join("\n\n")
 }
 
-fn generate_image_tool_definition() -> Value {
+/// 比例可选项提取（对齐 generateImageToolDefinition 的 ratioOptions）：
+/// 优先用 ComfyUI object_info 实抓的 aspectRatioOptions，拿不到时退回工作流 JSON 解析出的选项。
+fn image_ratio_options(image_tool: Option<&Value>) -> Vec<String> {
+    let from_config = image_tool
+        .and_then(|tool| tool.get("aspectRatioOptions"))
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .filter(|items| !items.is_empty());
+    if let Some(items) = from_config {
+        return items;
+    }
+    image_tool
+        .and_then(|tool| tool.get("workflow"))
+        .and_then(|workflow| workflow.get("aspectRatioOptions"))
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_default()
+}
+
+/// generate_image 工具定义（对齐 Electron 版 generateImageToolDefinition）：
+/// 选中工作流的可配置参数（比例选项、模型、默认步数、尺寸模式）直接内插进描述，
+/// AI 无需也不得去读工作流 JSON 文件自行解析。
+fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
+    let workflow = image_tool.and_then(|tool| tool.get("workflow")).filter(|value| value.is_object());
+    let ratio_options = image_ratio_options(image_tool);
+    let workflow_info = match workflow {
+        Some(workflow) => {
+            let name = workflow.get("name").and_then(Value::as_str).unwrap_or_default();
+            let size_mode = workflow.get("sizeMode").and_then(Value::as_str).unwrap_or_default();
+            let size_text = if size_mode == "aspect_ratio" {
+                if ratio_options.is_empty() {
+                    "Output size is controlled by an aspect-ratio selector node; pass aspect_ratio (and optionally megapixels) to choose the output size, and aspect_ratio MUST be one of the allowed values listed above — never invent a ratio.".to_string()
+                } else {
+                    format!(
+                        "Output size is controlled by an aspect-ratio selector node whose ONLY allowed aspect_ratio values are: {}; pass aspect_ratio (and optionally megapixels) to choose the output size, and aspect_ratio MUST be one of the allowed values listed above — never invent a ratio.",
+                        ratio_options.join(", ")
+                    )
+                }
+            } else if size_mode == "dimensions" {
+                format!(
+                    "Output size is controlled by width/height nodes (workflow default {}x{}).",
+                    workflow.get("defaultWidth").and_then(Value::as_u64).unwrap_or(1024),
+                    workflow.get("defaultHeight").and_then(Value::as_u64).unwrap_or(1024)
+                )
+            } else {
+                "Output size is computed by the workflow node chain; aspect_ratio/megapixels overrides may be ignored.".to_string()
+            };
+            let checkpoint = workflow.get("selectedModel").or_else(|| workflow.get("defaultModel")).and_then(Value::as_str).unwrap_or_default();
+            let steps = workflow.get("selectedSteps").or_else(|| workflow.get("defaultSteps")).and_then(Value::as_u64).unwrap_or(20);
+            format!(
+                "Active workflow: \"{name}\". All configurable parameters are exposed through this tool's arguments — never read, grep or parse ComfyUI workflow JSON files (such as *.json in the workspace) to discover image settings. {size_text} Checkpoint/model: currently \"{checkpoint}\"; pass model to override it for this call. Sampling steps: workflow default {steps} — this is the recommended value; only pass steps when the user explicitly asks for a different step count, otherwise omit it and keep the default."
+            )
+        }
+        None => "No ComfyUI workflow is selected yet; calling this tool returns a configuration hint telling the user to pick one in Settings.".to_string(),
+    };
+    // 仅当工作流确实带比例选择器（能给出可选清单 enum）时才必填；
+    // 没有比例节点的工作流可能用别的尺寸参数，不强求 aspect_ratio。
+    let ratio_required_text = if ratio_options.is_empty() {
+        "aspect_ratio is optional; when the user does not specify a ratio, pass \"1:1\" explicitly; "
+    } else {
+        "aspect_ratio is a REQUIRED parameter; you must always provide it on every call, choosing one of the allowed values; "
+    };
+    let description = format!(
+        "Generates images with the local ComfyUI service. {workflow_info} prompts is required: an array of strings where each element is one complete English Prompt (subject, style, lighting, composition details) and produces one image; when the user asks for multiple images, pass multiple array elements — line breaks inside a single element are allowed and kept as part of that Prompt. The aspect ratio, orientation (landscape/portrait/square) and resolution are controlled ONLY by the aspect_ratio parameter — never describe them with words inside the prompt text (do not write \"landscape\", \"portrait\", \"wide\", \"16:9\" or any ratio/orientation wording in prompts); put every such requirement into aspect_ratio instead. {ratio_required_text}megapixels, steps and model are optional per-call overrides: aspect_ratio accepts common ratios such as 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9; when the user explicitly asks for a specific ratio, pass that ratio, and when the user does not specify one, always pass aspect_ratio as \"1:1\" explicitly — never omit it and never infer or guess a ratio from the prompt content, because the workflow JSON may have a non-square ratio saved as its own default; megapixels is the total pixel budget, e.g. 1 for 1MP or 4 for 4MP (default 1); steps overrides sampling steps ONLY when the user explicitly requests a specific step count — the workflow default is the recommended value, never change it on your own; model overrides the checkpoint name. Generated images are shown to the user automatically; the tool result only returns saved file names."
+    );
+    let mut required: Vec<Value> = vec![json!("prompts")];
+    if !ratio_options.is_empty() {
+        required.push(json!("aspect_ratio"));
+    }
+    let mut aspect_ratio_property = json!({
+        "type": "string",
+        "description": "The image aspect ratio. This is the ONLY way to set orientation/shape — never put ratio or orientation words in prompts. Pick one of the allowed values declared by the workflow; when the user does not specify a ratio, always pass \"1:1\" explicitly."
+    });
+    if !ratio_options.is_empty() {
+        aspect_ratio_property["enum"] = json!(ratio_options);
+    }
     json!({
         "type": "function",
         "function": {
             "name": "generate_image",
-            "description": "调用本地 ComfyUI 工作流生成图片。prompt 必须是完整英文画面描述。",
+            "description": description,
             "parameters": {
                 "type": "object",
+                "required": required,
                 "properties": {
-                    "prompt": { "type": "string" },
-                    "steps": { "type": "integer" },
-                    "width": { "type": "integer" },
-                    "height": { "type": "integer" }
+                    "prompts": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "One or more complete English image Prompts describing ONLY the visual content (subject, style, lighting, composition); each array element is one Prompt and produces one image, so pass multiple elements for multiple images. NEVER include aspect ratio, orientation or resolution info here — do not write \"16:9\", \"landscape\", \"portrait\", \"wide\", \"1920x1080\" or any size wording in prompts; put those in the aspect_ratio parameter instead."
+                    },
+                    "aspect_ratio": aspect_ratio_property,
+                    "megapixels": {
+                        "type": "number",
+                        "description": "Optional total pixel budget in megapixels, e.g. 1 for 1024x1024-class output, 4 for roughly 2048x2048; default 1"
+                    },
+                    "steps": {
+                        "type": "number",
+                        "description": "Optional sampling steps override (1-200). The workflow default is the recommended value — only pass this when the user explicitly asks for a different step count; otherwise omit it."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional checkpoint/model name override for this call; defaults to the workflow's configured model"
+                    }
                 },
-                "required": ["prompt"]
+                "additionalProperties": false
             }
         }
     })
+}
+
+/// prompts 参数归一（对齐 normalizeImagePrompts）：Schema 声明为字符串数组，
+/// 每个数组元素即一条完整 Prompt，元素内部的换行只是排版，原样保留。
+/// 弱模型仍可能传整段字符串（或旧版 prompt 字段）：此时整段视为单条 Prompt。
+fn normalize_image_prompts(args: &Value) -> Vec<String> {
+    let raw = args.get("prompts").cloned().or_else(|| args.get("prompt").cloned());
+    let items: Vec<Value> = match raw {
+        Some(Value::Array(array)) => array,
+        Some(other) => vec![other],
+        None => Vec::new(),
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 模型常把比例/尺寸词误写进 prompts（如 "16:9 landscape"、"1920x1080"）。
+/// 从提示词里兜底提取第一个 W:H / WxH 比例（兼容全角冒号与乘号），
+/// 供 aspect_ratio 缺省时还原模型的尺寸意图，避免画布被默认方图吞掉。
+fn extract_aspect_ratio_from_prompts(prompts: &[String]) -> String {
+    for prompt in prompts {
+        let chars: Vec<char> = prompt.chars().collect();
+        let mut index = 0;
+        while index < chars.len() {
+            if !chars[index].is_ascii_digit() {
+                index += 1;
+                continue;
+            }
+            let mut end = index;
+            while end < chars.len() && (chars[end].is_ascii_digit() || chars[end] == '.') {
+                end += 1;
+            }
+            let left: String = chars[index..end].iter().collect();
+            let mut cursor = end;
+            while cursor < chars.len() && chars[cursor].is_whitespace() {
+                cursor += 1;
+            }
+            if cursor < chars.len() && matches!(chars[cursor], ':' | '：' | 'x' | 'X' | '×' | '✕') {
+                let mut right_start = cursor + 1;
+                while right_start < chars.len() && chars[right_start].is_whitespace() {
+                    right_start += 1;
+                }
+                let mut right_end = right_start;
+                while right_end < chars.len() && (chars[right_end].is_ascii_digit() || chars[right_end] == '.') {
+                    right_end += 1;
+                }
+                if right_end > right_start {
+                    let right: String = chars[right_start..right_end].iter().collect();
+                    return format!("{left}:{right}");
+                }
+            }
+            index = end;
+        }
+    }
+    String::new()
+}
+
+/// 把模型传来的宽高比映射到工作流节点实际接受的选项标签（如 "1:1" → "1:1 (Square)"）。
+/// 工作流没有比例选项时原样透传，由 ComfyUI 自行校验（对齐 resolveWorkflowAspectRatio）。
+fn resolve_workflow_aspect_ratio(options: &[String], requested: &str) -> String {
+    if options.is_empty() {
+        return requested.to_string();
+    }
+    let normalize = |value: &str| value.trim().to_lowercase();
+    let target = normalize(requested);
+    if let Some(exact) = options.iter().find(|option| normalize(option) == target) {
+        return exact.clone();
+    }
+    let prefix = target.split(' ').next().unwrap_or_default().to_string();
+    if let Some(by_prefix) = options.iter().find(|option| normalize(option).starts_with(prefix.as_str())) {
+        return by_prefix.clone();
+    }
+    requested.to_string()
+}
+
+/// 按宽高比与像素预算换算实际宽高（对齐 aspectResolution，与设置界面同一套算法），
+/// 保证比例真正落到出图尺寸，而不是沿用工作流 JSON 里存的非方图默认值。
+fn aspect_resolution(aspect_ratio: &str, megapixels: f64, multiple: f64) -> Option<(u64, u64)> {
+    let mut parts = aspect_ratio.split(':');
+    let width_ratio: f64 = parts.next()?.trim().parse().ok()?;
+    let height_ratio: f64 = parts.next()?.trim().parse().ok()?;
+    if width_ratio <= 0.0 || height_ratio <= 0.0 {
+        return None;
+    }
+    let safe_multiple = (multiple.round() as i64).max(1) as f64;
+    let total_pixels = megapixels.max(0.1) * 1024.0 * 1024.0;
+    let scale = (total_pixels / (width_ratio * height_ratio)).sqrt();
+    let width = (((width_ratio * scale) / safe_multiple).round() * safe_multiple).max(safe_multiple) as u64;
+    let height = (((height_ratio * scale) / safe_multiple).round() * safe_multiple).max(safe_multiple) as u64;
+    Some((width, height))
 }
 
 // ── 工具调用描述（对齐 Electron 版 agent.ts describeToolCall）──────────────────
@@ -1220,7 +1405,7 @@ async fn run_agent(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    tools.push(generate_image_tool_definition());
+    tools.push(generate_image_tool_definition(request.get("imageTool")));
     // MCP 工具：已连接服务的定义追加进工具面（先 clone Arc，锁不跨 await）。
     let mcp_manager = state.mcp.lock().unwrap().clone();
     if let Some(manager) = &mcp_manager {
@@ -1473,6 +1658,19 @@ async fn run_agent(
             }
             return Ok(tracker.visible_usage());
         }
+        // 流内重复检测命中：必须「截断 → 挂恢复快照 → 原地重发本轮」，不能直接结束任务。
+        // Electron 版在 agent.ts:4101-4134 就是 push 恢复快照 + continue；移植版此前只在
+        // 工具循环末尾 `take_repetition` 后 `return`，等于检测到重复就静默收工：既没重发，
+        // 也没把「被截断文本不作数」告知模型，任务就此停在半截。
+        // 放在工具调用之前：被截断的这一轮本来就没产出完整工具调用，不执行也不入账
+        //（对齐 Electron「被截断文本不作为有效结果」）。
+        if state.take_repetition(&request_id) {
+            push_or_replace_recovery(
+                &mut messages,
+                "运行时状态快照：上一生成段因单模块高重复 n-gram 已被自动截断，本轮未产出有效结论。\n当前会话、用户目标、工具结果与文件状态未变化，被截断文本不作为有效结果。\n警告：禁止原样重复同一段输出；请换表述继续推进，或基于已有结果直接给出结论。".to_string(),
+            );
+            continue;
+        }
         // 用户补充消息打断生成：注入补充并原地重发本轮。先清闩锁再排空，
         // 排空期间新到的补充会重新置位闩锁，由下一轮流式继续消费；
         // 排空为空（竞态）时落回正常流程，部分输出由后续逻辑照常入账。
@@ -1714,7 +1912,7 @@ async fn run_agent(
             let output = if !approved {
                 Err("用户拒绝了本次操作".to_string())
             } else if name == "generate_image" {
-                run_generate_image(app, state, request, &workspace_root, &args).await
+                run_generate_image(app, state, request, &workspace_root, &args, &call_id).await
             } else if name.starts_with("mcp__") {
                 // MCP 工具分发：走 McpManager.call_tool。
                 match &mcp_manager {
@@ -2005,13 +2203,17 @@ fn unregister_file_change_listener(root: &str, request_id: &str) {
     }
 }
 
-/// generate_image 工具执行：入队图片请求。
+/// generate_image 工具执行（对齐 Electron 版 executeGenerateImage）：按数组元素拆分英文
+/// Prompt，逐张同步调用 ComfyUI 工作流并等待完成——工具调用阻塞到出图落盘为止，
+/// 期间发 tool_progress 进度事件，每张成功图片发带 images 的 tool 事件（渲染层据此
+/// 插入图片块），最终返回保存的文件名清单。单张失败不拖垮整批。
 async fn run_generate_image(
     app: &AppHandle,
     state: &AppState,
     request: &Value,
     workspace_root: &str,
     args: &Value,
+    call_id: &str,
 ) -> Result<String, String> {
     let Some(image_tool) = request.get("imageTool").filter(|value| value.is_object()) else {
         return Ok("generate_image 未配置：请在图片设置中选择 ComfyUI 工作流。".to_string());
@@ -2019,30 +2221,161 @@ async fn run_generate_image(
     let Some(workflow) = image_tool.get("workflow").filter(|value| value.is_object()) else {
         return Ok("generate_image 未配置：当前没有选中的 ComfyUI 工作流，请先在图片设置中选择。".to_string());
     };
-    let prompt = args.get("prompt").and_then(Value::as_str).ok_or("缺少 prompt")?;
+    let prompts = normalize_image_prompts(args);
+    if prompts.is_empty() {
+        return Err("prompts 不能为空".to_string());
+    }
     let base_url = image_tool.get("comfyBaseUrl").and_then(Value::as_str).unwrap_or_default();
-    let checkpoint = workflow
-        .get("selectedModel")
-        .or_else(|| workflow.get("defaultModel"))
+    // steps：模型逐次覆盖 → 工作流 selected → 工作流 default → 20（钳位 1..=200）。
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| (value.round() as i64).clamp(1, 200) as f64)
+        .unwrap_or_else(|| {
+            workflow
+                .get("selectedSteps")
+                .or_else(|| workflow.get("defaultSteps"))
+                .and_then(Value::as_f64)
+                .unwrap_or(20.0)
+        });
+    // 比例：模型 aspect_ratio → prompts 兜底提取 → 1:1；再映射到工作流节点实际选项标签。
+    let ratio_options = image_ratio_options(Some(image_tool));
+    let explicit_ratio = args.get("aspect_ratio").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let prompt_ratio = extract_aspect_ratio_from_prompts(&prompts);
+    let requested_ratio = if !prompt_ratio.is_empty() && (explicit_ratio.is_empty() || explicit_ratio == "1:1") {
+        prompt_ratio
+    } else if explicit_ratio.is_empty() {
+        "1:1".to_string()
+    } else {
+        explicit_ratio
+    };
+    let aspect_ratio = resolve_workflow_aspect_ratio(&ratio_options, &requested_ratio);
+    let megapixels = args
+        .get("megapixels")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or_else(|| {
+            workflow
+                .get("selectedMegapixels")
+                .or_else(|| workflow.get("defaultMegapixels"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+        });
+    let multiple = workflow
+        .get("selectedMultiple")
+        .or_else(|| workflow.get("defaultMultiple"))
+        .and_then(Value::as_f64)
+        .unwrap_or(8.0);
+    // 工作流带比例节点时，把选项直接写进节点、由节点自行算宽高（不手动换算）；
+    // 仅当工作流没有比例节点时，才按比例换算宽高兜底。
+    let has_ratio_node = workflow
+        .get("aspectRatioNodeId")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let image_request = json!({
-        "requestId": format!("{}-img", now_ms()),
-        "model": request.get("model").cloned().unwrap_or(json!({})),
-        "baseUrl": base_url,
-        "workflow": workflow,
-        "prompt": prompt,
-        "contextMessages": request.get("contextMessages").cloned().unwrap_or(json!([])),
-        "workspaceRoot": workspace_root,
-        "steps": args.get("steps").and_then(Value::as_u64).unwrap_or_else(|| workflow.get("defaultSteps").and_then(Value::as_u64).unwrap_or(20)),
-        "width": args.get("width").and_then(Value::as_u64).or(workflow.get("defaultWidth").and_then(Value::as_u64)).unwrap_or(1024),
-        "height": args.get("height").and_then(Value::as_u64).or(workflow.get("defaultHeight").and_then(Value::as_u64)).unwrap_or(1024),
-        "checkpoint": checkpoint
-    });
-    let request_id = image_request.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
-    crate::image::enqueue(app.clone(), state, image_request).await?;
-    Ok(format!("图片任务已入队（{request_id}），产出将出现在图片会话中。"))
+        .map(|value| !value.is_empty())
+        .unwrap_or(false)
+        && workflow
+            .get("aspectRatioInputName")
+            .and_then(Value::as_str)
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
+    let computed_size = if has_ratio_node { None } else { aspect_resolution(&aspect_ratio, megapixels, multiple) };
+    let width = computed_size
+        .map(|size| size.0)
+        .unwrap_or_else(|| workflow.get("selectedWidth").or_else(|| workflow.get("defaultWidth")).and_then(Value::as_u64).unwrap_or(1024));
+    let height = computed_size
+        .map(|size| size.1)
+        .unwrap_or_else(|| workflow.get("selectedHeight").or_else(|| workflow.get("defaultHeight")).and_then(Value::as_u64).unwrap_or(1024));
+    let checkpoint = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            workflow
+                .get("selectedModel")
+                .or_else(|| workflow.get("defaultModel"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        });
+
+    let agent_request_id = request.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
+    // 停止标志跟随 agent 请求：用户停止任务时同步打断 ComfyUI 轮询。
+    let stop_flag = state.stop_flag(&agent_request_id);
+    let mut generated: Vec<Value> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for (index, prompt) in prompts.iter().enumerate() {
+        let label = if prompts.len() > 1 { format!("（{}/{}）", index + 1, prompts.len()) } else { String::new() };
+        emit_agent_event(app, state, &agent_request_id, json!({
+            "type": "tool_progress",
+            "toolName": "generate_image",
+            "toolCallId": call_id,
+            "content": format!("正在生成图片{label}：{}", take_chars(prompt, 60))
+        }));
+        let image_request = json!({
+            "requestId": format!("{agent_request_id}-img-{}", index + 1),
+            "model": request.get("model").cloned().unwrap_or(json!({})),
+            "baseUrl": base_url,
+            "workflow": workflow,
+            "prompt": prompt,
+            "contextMessages": request.get("contextMessages").cloned().unwrap_or(json!([])),
+            "workspaceRoot": workspace_root,
+            "steps": steps,
+            "width": width,
+            "height": height,
+            "aspectRatio": aspect_ratio,
+            "megapixels": megapixels,
+            "multiple": multiple,
+            "checkpoint": checkpoint
+        });
+        let result = crate::image::run_inline(app, state, &image_request, &stop_flag, &|message| {
+            emit_agent_event(app, state, &agent_request_id, json!({
+                "type": "tool_progress",
+                "toolName": "generate_image",
+                "toolCallId": call_id,
+                "content": message
+            }));
+        })
+        .await;
+        match result {
+            Ok(images) => {
+                // 图片块事件：渲染层据此在会话里插入图片块（复用图片模式渲染组件）。
+                emit_agent_event(app, state, &agent_request_id, json!({
+                    "type": "tool",
+                    "title": "generate_image 已生成图片",
+                    "toolName": "generate_image",
+                    "toolCallId": call_id,
+                    "images": images,
+                    "prompt": prompt
+                }));
+                generated.extend(images);
+            }
+            Err(error) => {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return Err(error);
+                }
+                failures.push(format!("{label}{}：{error}", take_chars(prompt, 60)));
+            }
+        }
+    }
+    if generated.is_empty() {
+        return Err(failures.join("\n"));
+    }
+    let mut lines = vec![format!(
+        "已生成 {} 张图片（比例 {aspect_ratio} · {megapixels} MP · {steps} Steps · 模型 {checkpoint}）并自动展示给用户：",
+        generated.len()
+    )];
+    lines.extend(
+        generated
+            .iter()
+            .map(|image| format!("- {}", image.get("name").and_then(Value::as_str).unwrap_or_default())),
+    );
+    if !failures.is_empty() {
+        lines.push(format!("以下 Prompt 生成失败：\n{}", failures.join("\n")));
+    }
+    Ok(lines.join("\n"))
 }
 
 #[tauri::command]

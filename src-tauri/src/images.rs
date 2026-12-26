@@ -41,11 +41,17 @@ pub async fn images_open(app: AppHandle, source: String) -> Result<bool, String>
     }
     #[cfg(windows)]
     {
+        // cmd /C 直接执行 png 路径会报「不是内部或外部命令」——png 不是可执行程序，
+        // cmd 只会找 .exe/.bat/.cmd。必须经 start（ShellExecute）走文件关联唤起默认看图程序。
+        let path_str = path.to_string_lossy().replace('/', "\\");
+        eprintln!("[images_open] source={source} path={path_str}");
         let mut launcher = std::process::Command::new("cmd");
         crate::commands::no_console_window_std(&mut launcher);
         launcher
             .arg("/C")
-            .arg(format!("\"{}\"", path.display()))
+            .arg("start")
+            .arg("")
+            .arg(&path_str)
             .spawn()
             .map_err(|error| error.to_string())?;
     }
@@ -58,8 +64,13 @@ pub fn images_reveal(source: String) -> Result<bool, String> {
     let path = generated_image_path(&source)?;
     #[cfg(windows)]
     {
+        // explorer /select 用反斜杠 + 引号最稳；正斜杠路径可能定位失败而打开默认文件夹。
+        let path_str = path.to_string_lossy().replace('/', "\\");
+        eprintln!("[images_reveal] source={source} path={path_str} exists={}", std::path::Path::new(&path_str).exists());
+        // explorer /select：反斜杠 + 不加引号。手动加的引号会被 explorer 当成路径的一部分，
+        // 导致找不到文件而回退打开「此电脑」；路径含空格时 Rust Command 会自动加外层引号。
         std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+            .arg(format!("/select,{}", path_str))
             .spawn()
             .map_err(|error| error.to_string())?;
     }

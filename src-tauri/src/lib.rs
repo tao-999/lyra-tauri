@@ -100,17 +100,23 @@ pub fn run() {
         .register_uri_scheme_protocol("local-file", |_app, request| {
             let uri = request.uri().to_string();
             match handle_local_file(&uri) {
-                Ok(bytes) => tauri::http::Response::builder()
-                    .status(200)
-                    .header("Content-Type", images::mime_for_path(std::path::Path::new(&uri)))
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body(bytes)
-                    .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(Vec::new()).unwrap()),
-                Err(_) => tauri::http::Response::builder()
-                    .status(404)
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body(Vec::new())
-                    .unwrap(),
+                Ok(bytes) => {
+                    eprintln!("[local-file] OK {uri} -> {} bytes", bytes.len());
+                    tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", images::mime_for_path(std::path::Path::new(&uri)))
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(bytes)
+                        .unwrap_or_else(|_| tauri::http::Response::builder().status(500).body(Vec::new()).unwrap())
+                }
+                Err(error) => {
+                    eprintln!("[local-file] FAIL {uri} -> {error}");
+                    tauri::http::Response::builder()
+                        .status(404)
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(Vec::new())
+                        .unwrap()
+                }
             }
         })
         .setup(|app| {

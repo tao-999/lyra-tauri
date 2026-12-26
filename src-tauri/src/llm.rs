@@ -415,7 +415,9 @@ pub fn should_compact_context(used_tokens: u64, limit_tokens: u64) -> bool {
     limit_tokens > 0 && (used_tokens as f64 / limit_tokens as f64) >= CONTEXT_COMPACTION_TRIGGER_RATIO
 }
 
-/// 整理输出上限（对齐 contextCompactionOutputLimit）。
+/// 整理摘要篇幅的**下限**（窗口的 10%，对齐 contextCompactionOutputLimit）。
+/// 上限是本函数返回值的 2 倍（窗口 20%），在 compact_context_epoch 里推导；
+/// 两者构成「不得少于 / 不得超出」的区间，避免模型把「最多 N」读成「越短越好」。
 pub fn context_compaction_output_limit(limit_tokens: u64) -> u64 {
     if limit_tokens == 0 {
         return 1;
@@ -672,15 +674,33 @@ pub async fn compact_context_epoch(
     let limit_tokens = model_limit_tokens(model);
     let archive = serialize_context_epoch(messages);
     let target_tokens = context_compaction_output_limit(limit_tokens);
+    // 摘要篇幅必须是「区间」而不是纯上限：旧指令只写「最多 N Token」，对本地模型
+    // 等于「越短越安全」，实测 171K Token 的历史只换来 2927 字符（≈2200 Token），
+    // 只用了额度的 6%、窗口的 0.6%——上下文从 85% 直接塌到 2%，精确路径/行号这类
+    // 关键事实最先被抹掉。现按窗口的 10%–20% 定区间：不得少于下限，不得超出上限。
+    let floor_tokens = target_tokens;
+    let ceiling_tokens = (target_tokens * 2).max(floor_tokens + 1);
     let mut compact_model = model.clone();
     if let Some(object) = compact_model.as_object_mut() {
         object.insert("thinkingMode".into(), json!("off"));
+        // 整理请求自身不得再触发「实时压缩中断」。它的 prompt 就是刚刚越过 85%
+        // 阈值的整段历史——若沿用同一阈值做流内判定，第一个限频 tick（≈1s，
+        // last_estimate_at 预置为 now-2s、live 线程 250ms 就填好 prompt_tokens）
+        // 就会把它自己 break 掉：此刻正文还没开始生成，summary 为空 →
+        // Err("上下文整理未返回有效摘要") → UI 恒显「上下文整理失败，保留当前状态」，
+        // 而历史并未缩减，下一轮原样重发同一请求（实测 body 日志里三条逐字节
+        // 相同的压缩请求，各 316 条消息 / 171194 prompt token）。服务端本身其实
+        // 每次都正常产出了 2400-2800 字摘要（stream:false 重放 200 可证）。
+        // context_limit_tokens 在 stream_chat_completion 内只服务压缩判定，
+        // 置 0 即让两处 `context_limit_tokens > 0` 短路，关闭该中断。
+        object.insert("contextLength".into(), json!(0));
+        object.insert("maxContextLength".into(), json!(0));
     }
     let mut request_messages: Vec<Value> = messages.to_vec();
     request_messages.push(json!({
         "role": "user",
         "content": format!(
-            "<runtime_context_compaction>请把上方整段当前任务状态整理为一份可独立接续的中文状态摘要（最多 {target_tokens} Token）。必须纳入当前目标、用户补充、任务清单状态、精确路径与行号、已发生的文件改动、有效工具结果、失败原因、硬约束、已作决定及尚未完成的下一步；删去重复推理、寒暄和失效尝试。输出只能包含摘要正文，禁止调用工具、回答用户或补写任务结果。</runtime_context_compaction>"
+            "<runtime_context_compaction>请把上方整段当前任务状态整理为一份可独立接续的中文状态摘要。篇幅：{floor_tokens}–{ceiling_tokens} Token，不得少于 {floor_tokens} Token——宁可写满，也不要为了缩短而合并、概括或省略条目。必须逐项纳入：当前目标；用户补充（尽量保留原话）；任务清单每一项的状态；所有出现过的精确路径与行号；已发生的文件改动；有效工具结果及其关键数据；失败原因与已排除的无效尝试；硬约束；已作决定；尚未完成的下一步（含可直接续用的调用参数与起点行号）。删去的只能是重复推理、寒暄和失效尝试，不能是事实。输出只能包含摘要正文，禁止调用工具、回答用户或补写任务结果。</runtime_context_compaction>"
         )
     }));
     let result = stream_chat_completion(
@@ -688,7 +708,7 @@ pub async fn compact_context_epoch(
         &request_messages,
         None,
         true,
-        Some(target_tokens),
+        Some(ceiling_tokens),
         "auto",
         stop_flag,
         None,
@@ -722,6 +742,13 @@ pub struct ContextTracker {
     /// 计数条是任务口径：输入=当前上下文（随轮次增长），输出也必须跨轮累加，
     /// 不能每轮 LLM 调用一开始就清 0。
     round_output_base: u64,
+    /// 同 round_output_base，但累计的是「每一次模型请求的输入」。
+    /// Agent Run 口径（对齐 OpenAI Agents SDK usage）：输入 = Σ I_n，不是最后
+    /// 一次请求的 I_N——工具循环里每轮 prompt 都包含前文，但每轮都真实占用了一次
+    /// 输入计费，必须逐次累加。
+    round_prompt_base: u64,
+    /// 同 round_prompt_base，累计每次请求的前缀命中（C = Σ C_n）。
+    round_cached_base: u64,
     pub compaction_pending: bool,
 }
 
@@ -739,6 +766,8 @@ impl ContextTracker {
             latest_usage: None,
             recorded_request_usage: None,
             round_output_base: 0,
+            round_prompt_base: 0,
+            round_cached_base: 0,
             compaction_pending: false,
         }
     }
@@ -763,6 +792,10 @@ impl ContextTracker {
     pub fn record_usage(&mut self, usage: &Value) {
         if !usage.get("estimated").and_then(Value::as_bool).unwrap_or(false) {
             self.ledger.record(usage);
+            // 整理请求也是本次 Agent Run 内的一次真实模型调用，同样计入 Σ I / Σ O / Σ C。
+            self.round_output_base += usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
+            self.round_prompt_base += usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+            self.round_cached_base += usage.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
         }
     }
 
@@ -786,13 +819,22 @@ impl ContextTracker {
         // 估算只在没有更新实测值时生效（实测值总是后到、覆盖估算）。
         // 展示口径是任务级：completionTokens/totalTokens 加上已完成轮次的输出
         // 累计（round_output_base），计数条输出跨轮不清 0；账本记账仍用原值不重复计。
+        // 展示口径是任务级（一次 Agent Run）：输入/输出/缓存命中全部按
+        // I = Σ I_n、O = Σ O_n、C = Σ C_n 展示，总量 T = I + O。
+        // 旧实现只给输出加了 round_output_base，输入停在最后一次请求的 I_N，
+        // 于是「输出跳得很快、输入永远不涨」——账本 UsageLedger 里其实始终
+        // 是正确的累加值，只是这条展示通道把它绕过去了。
         let mut display = usage.clone();
-        if self.round_output_base > 0 {
-            let comp = display.get("completionTokens").and_then(Value::as_u64).unwrap_or(0)
-                + self.round_output_base;
-            let prompt = display.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
-            display["completionTokens"] = json!(comp);
-            display["totalTokens"] = json!(prompt + comp);
+        let round_prompt = display.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+        let round_completion = display.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
+        let round_cached = display.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+        let prompt_total = round_prompt + self.round_prompt_base;
+        let completion_total = round_completion + self.round_output_base;
+        display["promptTokens"] = json!(prompt_total);
+        display["completionTokens"] = json!(completion_total);
+        display["totalTokens"] = json!(prompt_total + completion_total);
+        if round_cached + self.round_cached_base > 0 {
+            display["cachedPromptTokens"] = json!((round_cached + self.round_cached_base).min(prompt_total));
         }
         if !estimated || self.latest_usage.as_ref().map(|v| v.get("estimated").and_then(Value::as_bool).unwrap_or(false)).unwrap_or(true) {
             self.latest_usage = Some(display);
@@ -836,8 +878,11 @@ impl ContextTracker {
                 None => usage.clone(),
             };
             self.ledger.record(&delta);
-            // 任务级输出累计 += 本轮实测输出（下一轮的展示值以此为基线）。
+            // 任务级累计 += 本轮实测（下一轮的展示值以此为基线）：输入、输出、
+            // 缓存命中三项必须同时累加，否则计数条会出现「输出跳、输入不跳」。
             self.round_output_base += usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
+            self.round_prompt_base += usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+            self.round_cached_base += usage.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
         }
         let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
         let completion = usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
@@ -965,7 +1010,7 @@ pub fn close_dangling_tool_turn(messages: &mut Vec<Value>) {
     if messages.last().and_then(Value::as_object).and_then(|m| m.get("role")).and_then(Value::as_str) == Some("tool") {
         messages.push(json!({
             "role": "assistant",
-            "content": "（上一轮在工具步骤处被停止，该任务已结束，等待新指令。）"
+                        "content": ""
         }));
     }
 }
@@ -1538,14 +1583,18 @@ pub async fn stream_chat_completion(
                 .no_proxy()
                 .build();
             let Ok(live_client) = live_client else { return };
-            // 全程轮询（对齐 Basalt web slotSections 持续刷新）：prefill 阶段读
-            // prefill_done/reused，decoding 阶段读 generated/tok_s。读满 max_ticks
-            // 次或 slot idle 才停（stop_flag 由调用方在流结束时置位）。
-            let max_ticks: u32 = 240; // 250ms × 240 = 60s 上限
-            let mut ticks: u32 = 0;
+                        // 全程轮询（对齐 Basalt web slotSections 持续刷新）：prefill 阶段读
+            // prefill_done/reused，decoding 阶段读 generated/tok_s；slot 转 idle 即退出。
+                                    // 上限必须是「墙钟时限」而不是固定 tick 数：旧值 max_ticks=240 名义上是
+            // 250ms×240=60s，但每 tick 除 sleep 还要串两次 HTTP（/metrics + /slots），
+            // 实测单 tick 260ms~1s+；xhigh 长思考动辄数分钟，跑到 60s 就把线程耗尽——
+            // guard 从此冻结在最后一次采样，限频块仍在每秒上报但分子不再变化，上下文环
+            // 于是整段思考期间一动不动，直到轮末 finish_round 用流尾实测值才跳一下。
+            // 这正是「思考结束才同步」的成因；Basalt web 之所以实时，就是没有这个预算。
+            let live_deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
             let mut seen_active = false;
-            while !live_stop.load(Ordering::SeqCst) && ticks < max_ticks {
-                ticks += 1;
+                                    while !live_stop.load(Ordering::SeqCst) && std::time::Instant::now() < live_deadline {
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 // /metrics 的 live
                 let Ok(resp) = live_client.get(&metrics_url).send() else { break };

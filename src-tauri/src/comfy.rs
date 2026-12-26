@@ -231,7 +231,7 @@ fn parse_workflow(value: &Value, source_path: &Path) -> Option<Value> {
         "multipleNodeId": multiple_input_name.as_ref().map(|_| aspect_ratio_node_id.clone()).flatten(),
         "multipleInputName": multiple_input_name,
         "aspectRatioOptions": if aspect_ratio_options.is_empty() { Value::Null } else { json!(aspect_ratio_options) },
-        "defaultSteps": steps_node.pointer("/inputs/steps").and_then(|value| value.as_f64()).unwrap_or(20.0),
+        "defaultSteps": steps_node.pointer("/inputs/steps").and_then(|value| value.as_f64()).filter(|value| *value != 0.0).unwrap_or(20.0),
         "defaultWidth": size_entry.map(|(_, node)| numeric_input(node, "width").filter(|value| *value != 0.0).unwrap_or(1024.0)),
         "defaultHeight": size_entry.map(|(_, node)| numeric_input(node, "height").filter(|value| *value != 0.0).unwrap_or(1024.0)),
         "defaultAspectRatio": default_aspect_ratio,
@@ -876,7 +876,11 @@ pub async fn comfy_free(state: tauri::State<'_, crate::state::AppState>, base_ur
         .no_proxy()
         .build()
         .unwrap_or_default();
-    // ComfyUI 的 /free 端点释放显存。
-    let _ = client.post(format!("{base}/free")).send().await;
+    // ComfyUI 的 /free 端点释放显存（对齐 Electron：unload_models + free_memory 同发）。
+    let _ = client
+        .post(format!("{base}/free"))
+        .json(&json!({ "unload_models": true, "free_memory": true }))
+        .send()
+        .await;
     Ok(true)
 }
