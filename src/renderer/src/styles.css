@@ -1558,18 +1558,20 @@ div.markdown-code-block > pre {
   pointer-events: none;
 }
 
+/* 开关改由 React 状态驱动（.tip-open）：环/气泡 onMouseEnter/Leave + 150ms
+   延迟关闭，鼠标 crossing 死区不闪断；tip 本体 pointer-events:none，
+   仅压缩按钮与底部桥接条恢复交互。 */
+.context-ring.tip-open .context-ring-tip {
+  display: flex;
+}
+
 .context-ring-tip strong {
   color: var(--text);
   font-size: 10px;
 }
 
-.context-ring:hover .context-ring-tip {
-  display: flex;
-}
-
-/* 桥接环与气泡之间 8px 死区：鼠标移向气泡时不会因离开两者 hover 范围而闪断。
-   伪元素继承 tip 的盒（absolute 子元素），透明但可命中，配合 tip 的
-   pointer-events:none——只有伪元素和按钮接收指针。 */
+/* 桥接环与气泡之间 8px 死区：tip::after 透明桥接条接收指针，
+   鼠标移过死区时悬停目标仍是 tip 的子元素，mouseleave 不触发。 */
 .context-ring-tip::after {
   content: '';
   position: absolute;

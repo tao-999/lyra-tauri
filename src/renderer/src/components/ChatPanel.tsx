@@ -1298,6 +1298,28 @@ function ContextRing({
 }): React.JSX.Element {
   const ratio = Math.min(1, Math.max(0, used / limit))
   const percent = Math.round(ratio * 100)
+  // 气泡开关走 React 状态而不是纯 CSS :hover——环与气泡之间有 8px 死区，
+  // 鼠标 crossing 时两个元素都不再 hover，纯 CSS 方案在 WebView2 里必闪断。
+  // enter 环/气泡任一即开，leave 后 150ms 内容器仍被悬停（relatedTarget 在
+  // 容器内或正移入气泡）才保持，杜绝 crossing 闪断。
+  const [tipOpen, setTipOpen] = useState(false)
+  const tipCloseTimer = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (tipCloseTimer.current !== null) window.clearTimeout(tipCloseTimer.current)
+    },
+    []
+  )
+  const cancelTipClose = () => {
+    if (tipCloseTimer.current !== null) {
+      window.clearTimeout(tipCloseTimer.current)
+      tipCloseTimer.current = null
+    }
+  }
+  const scheduleTipClose = () => {
+    cancelTipClose()
+    tipCloseTimer.current = window.setTimeout(() => setTipOpen(false), 150)
+  }
   const size = 26
   const stroke = 3
   const radius = (size - stroke) / 2
@@ -1306,7 +1328,18 @@ function ContextRing({
     <span
       className={`context-ring ${percent >= 95 ? 'danger' : percent >= 80 ? 'warn' : ''} ${
         compacting ? 'compacting' : ''
-      } ${onCompact ? 'has-compact' : ''}`}
+      } ${onCompact ? 'has-compact' : ''} ${tipOpen ? 'tip-open' : ''}`}
+      onMouseEnter={() => {
+        cancelTipClose()
+        setTipOpen(true)
+      }}
+      onMouseLeave={(event) => {
+        // 移向气泡（tip 是 ring 的 absolute 子元素，relatedTarget 落在
+        // ring/tip 内）或桥接伪元素上时不关；真离开才走 150ms 延迟关闭。
+        const next = event.relatedTarget as Node | null
+        if (next && event.currentTarget.contains(next)) return
+        scheduleTipClose()
+      }}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle
@@ -1331,7 +1364,16 @@ function ContextRing({
         />
       </svg>
       <span className="context-ring-value">{percent}</span>
-      <span className="context-ring-tip" role="tooltip">
+      <span
+        className="context-ring-tip"
+        role="tooltip"
+        onMouseEnter={cancelTipClose}
+        onMouseLeave={(event) => {
+          const next = event.relatedTarget as Node | null
+          if (next && event.currentTarget.contains(next)) return
+          scheduleTipClose()
+        }}
+      >
         <span className="context-ring-tip-head">
           <strong>上下文占用 {percent}%{estimated ? '（估算）' : ''}</strong>
           {onCompact && (
