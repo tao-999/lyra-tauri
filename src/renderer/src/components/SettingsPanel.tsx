@@ -1125,6 +1125,31 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
         <div className="settings-group">
           <div className="settings-title-row">
             <div>
+              <h3>Token 用量</h3>
+            </div>
+            <button
+              className="secondary-button token-chart-open"
+              onClick={() => {
+                setTokenChartInitialDay('')
+                setTokenChartOpen(true)
+              }}
+              title="按模型查看 Token 图表"
+            >
+              <BarChart3 size={14} /> 模型图表
+            </button>
+          </div>
+          <TokenCalendar
+            records={tokenUsageRecords}
+            onOpenDay={(day) => {
+              setTokenChartInitialDay(day)
+              setTokenChartOpen(true)
+            }}
+          />
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
               <h3>全局指令</h3>
             </div>
           </div>
@@ -1182,31 +1207,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               onChange={setGrepContextLines}
             />
           </div>
-        </div>
-
-        <div className="settings-group">
-          <div className="settings-title-row">
-            <div>
-              <h3>Token 用量</h3>
-            </div>
-            <button
-              className="secondary-button token-chart-open"
-              onClick={() => {
-                setTokenChartInitialDay('')
-                setTokenChartOpen(true)
-              }}
-              title="按模型查看 Token 图表"
-            >
-              <BarChart3 size={14} /> 模型图表
-            </button>
-          </div>
-          <TokenCalendar
-            records={tokenUsageRecords}
-            onOpenDay={(day) => {
-              setTokenChartInitialDay(day)
-              setTokenChartOpen(true)
-            }}
-          />
         </div>
 
         <div className="settings-group">
