@@ -1596,7 +1596,13 @@ div.markdown-code-block > pre {
   gap: 10px;
 }
 
+/* 气泡是 white-space:nowrap 的收缩盒，标题多长气泡就多宽——space-between
+   没有可分配空间，图标被挤到标题左边。改成标题独占一行、图标浮在标题行
+   右端外侧（气泡右侧留白区），永远在右边。 */
 .context-ring-compact {
+  position: absolute;
+  top: 7px;
+  left: calc(100% + 6px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
