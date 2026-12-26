@@ -101,13 +101,21 @@ const PERIOD_RECENT_CHARS: usize = 6000;
 /// 分词——逐 chunk 分词会把边界词切成碎片（final|ize），碎片污染内容词集、
 /// Jaccard 被拉低到阈值以下，实测漏检。
 const SEMANTIC_SEGMENT_CHARS: usize = 1200;
-const SEMANTIC_MAX_SEGMENTS: usize = 10;
+/// deque 保留 24 段：真死循环的远隔重合对可能相距十几段（实测 (11,24)），
+/// 窗口太窄会把远距对挤出 deque 导致漏检。
+const SEMANTIC_MAX_SEGMENTS: usize = 24;
 /// 首比较推迟到第 8 段（9600 字符 ≈ 2.4k token）：Qwen 轮内自我辩论
 /// （左右脑互博）典型 4~5 段就收束出结论，推迟首比较让它根本没机会被比；
 /// 真死循环（5k+ token 持续打转）必然越过 8 段，照样被抓。
 /// 生产校准（会话 6ed72069）：被误拦的 21 个轮次全部 4~5 段（J 0.44~0.70），
 /// 完成轮 b04/b10 J 峰 0.500/0.385——8 段 + 下述阈值下全部静默。
 const SEMANTIC_MIN_SEGMENTS: usize = 8;
+/// 最小比较距离：新段与旧段至少相隔 8 段（≈9.6k 字符 ≈ 2.4k token）才算数。
+/// 自我辩论的重复是局部的（相邻几段内翻覆同几个段落，实测用户确认不该拦的
+/// paste1551 最大段对距离 7）；真死循环跨越整个推理重复（远隔段也高重合，
+/// 实测真循环有 (11,24) 距离 13、J=0.667/C=0.897 的远距对）。距离门槛放行
+/// 局部翻覆、只抓跨全篇的真循环——「区间太小的循环不是真死循环」。
+const SEMANTIC_MIN_DISTANCE: usize = 8;
 /// 阈值经生产样本校准：真循环可观察段对 (8,11) J=0.533/C=0.727 → 确认线
 /// 取其下（J≥0.52 且 C≥0.70），真循环 ~3.3k token 即被确认；自我辩论
 /// 完成轮 J 峰 0.500 在线下静默。疑似 = J≥0.45 单条件（只报状态不打断）。
@@ -355,8 +363,9 @@ impl StreamRepetitionGuard {
                 if words.len() >= 8 && old_count + 1 >= SEMANTIC_MIN_SEGMENTS {
                     let mut best_overlap = 0.0f64;
                     let mut best_containment = 0.0f64;
-                    // 距离 ≥2：跳过最近一条旧段（相邻段共享边界文本会抬高重合）。
-                    for index in 0..old_count.saturating_sub(1) {
+                    // 距离 ≥ SEMANTIC_MIN_DISTANCE：只与相隔 ≥8 段的旧段比较——
+                    // 局部翻覆（自我辩论）放行，跨全篇的重复（真死循环）才抓。
+                    for index in 0..old_count.saturating_sub(SEMANTIC_MIN_DISTANCE - 1) {
                         let prev = &self.segments[index];
                         if prev.len() < 8 {
                             continue;
