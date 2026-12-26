@@ -1126,7 +1126,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           <div className="settings-title-row">
             <div>
               <h3>全局指令</h3>
-              <p>对 Chat 与 Agent 全局生效，用于规定语言、风格、习惯和工作规则。</p>
             </div>
           </div>
           <textarea
@@ -1145,7 +1144,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           <div className="settings-title-row">
             <div>
               <h3>消息前缀</h3>
-              <p>发送消息时自动以方括号包裹添加到用户原文开头，例如：[必须遵守某某某]正文文本。</p>
             </div>
           </div>
           <label className="field-label">
@@ -1164,10 +1162,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           <div className="settings-title-row">
             <div>
               <h3>读取与检索</h3>
-              <p>
-                最小读取行数：Agent 的 read_file 区间不足该行数时自动以中点为锚扩展；grep
-                上下文行数：每条命中上下各返回的上下文行数。
-              </p>
             </div>
           </div>
           <div className="settings-field-row">
@@ -1219,7 +1213,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           <div className="settings-title-row">
             <div>
               <h3>Skills</h3>
-              <p>按需启用的专业能力，Agent 执行任务时会自动携带已启用 Skill。</p>
             </div>
             <div className="header-actions">
               <button className="icon-button" onClick={() => void importSkill()} title="导入 SKILL.md">
@@ -1295,7 +1288,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           <div className="settings-title-row">
             <div>
               <h3>模型参数</h3>
-              <p>采样参数随每次请求下发；取默认值的项不发送，沿用服务端默认。</p>
             </div>
             <button
               className="secondary-button compact"
@@ -1326,7 +1318,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
           <div className="settings-title-row">
             <div>
               <h3>模型</h3>
-              <p>模型只负责提供推理能力，具体调用由 Chat 与 Agent 自动完成。</p>
             </div>
             <button className="icon-button prominent" onClick={openNewModelDialog} title="新增模型">
               <Plus size={15} />
@@ -1390,10 +1381,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               <h3>
                 <ImageIcon size={15} className="accent-icon" /> 图片生成
               </h3>
-              <p>
-                generate_image 工具始终对 Chat 与 Agent 开放；选中 ComfyUI 工作流后，
-                聊天中直接说“画一只猫”即可出图。
-              </p>
             </div>
             <button
               className="icon-button"
