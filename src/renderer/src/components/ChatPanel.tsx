@@ -1380,6 +1380,7 @@ function ContextRing({
             <button
               type="button"
               className="context-ring-compact"
+              data-tip={compacting ? '正在整理上下文…' : '手动压缩上下文'}
               title="手动压缩上下文"
               aria-label="手动压缩上下文"
               disabled={compacting}
