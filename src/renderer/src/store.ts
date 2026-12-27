@@ -1147,7 +1147,7 @@ export const useAppStore = create<AppStore>()(
     }),
     {
       name: 'local-agent-studio',
-      version: 23,
+      version: 24,
       storage: bufferedPersistStorage,
       skipHydration: true,
       migrate: (persisted) => {
