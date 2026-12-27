@@ -58,6 +58,16 @@ export function settleExecutionBlocks(
   return blocks.map((block) => settleBlock(block, nextStatus, completedAt, true))
 }
 
+/** 把任务清单块整体搬到块序列最末。done/error 收尾时调用（用户反馈 2026-12-27）：
+ * 清单原本停在首次 update_tasks 的位置（通常在消息前部），会话结束后用户在
+ * 尾部看不到最终任务状态；搬到末尾后，最终清单钉在会话尾部展示。 */
+function pinTasksBlockToEnd(blocks: AgentExecutionBlock[]): AgentExecutionBlock[] {
+  const index = blocks.findIndex((block) => block.type === 'tasks')
+  if (index < 0 || index === blocks.length - 1) return blocks
+  const tasksBlock = blocks[index]
+  return [...blocks.slice(0, index), ...blocks.slice(index + 1), tasksBlock]
+}
+
 export function operationPathFromArgs(args?: Record<string, unknown>): string {
   if (typeof args?.path === 'string' && args.path.trim()) return args.path.trim()
   if (typeof args?.source === 'string' && args.source.trim()) return args.source.trim()
@@ -303,16 +313,19 @@ export function updateAgentBlocks(
           }
         : block
     )
-    if (!event.content?.trim()) return completed
-    return [
-      ...completed,
-      {
-        id: crypto.randomUUID(),
-        type: 'response',
-        content: event.content,
-        createdAt: now
-      }
-    ]
+    const settled: AgentExecutionBlock[] = event.content?.trim()
+      ? [
+          ...completed,
+          {
+            id: crypto.randomUUID(),
+            type: 'response',
+            content: event.content,
+            createdAt: now
+          }
+        ]
+      : completed
+    // 会话尾部展示最终任务清单（用户反馈 2026-12-27）。
+    return pinTasksBlockToEnd(settled)
   }
 
   if (event.type === 'done') {
@@ -326,20 +339,27 @@ export function updateAgentBlocks(
           }
         : block
     )
-    if (completed.some((block) => block.type === 'response')) return completed
-    // 正文已在 message.content（直接回复、未产生响应块时由主内容分支渲染），
-    // 禁止把“任务完成”这类结束标题当作响应块正文，否则会覆盖真实回复。
-    const fallback = event.content?.trim() || (message.content.trim() ? '' : '任务已完成。')
-    if (!fallback) return completed
-    return [
-      ...completed,
-      {
-        id: crypto.randomUUID(),
-        type: 'response',
-        content: fallback,
-        createdAt: now
-      }
-    ]
+    let settled: AgentExecutionBlock[]
+    if (completed.some((block) => block.type === 'response')) {
+      settled = completed
+    } else {
+      // 正文已在 message.content（直接回复、未产生响应块时由主内容分支渲染），
+      // 禁止把“任务完成”这类结束标题当作响应块正文，否则会覆盖真实回复。
+      const fallback = event.content?.trim() || (message.content.trim() ? '' : '任务已完成。')
+      settled = fallback
+        ? [
+            ...completed,
+            {
+              id: crypto.randomUUID(),
+              type: 'response',
+              content: fallback,
+              createdAt: now
+            }
+          ]
+        : completed
+    }
+    // 会话尾部展示最终任务清单（用户反馈 2026-12-27）。
+    return pinTasksBlockToEnd(settled)
   }
 
   return current

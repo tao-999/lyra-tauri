@@ -1429,7 +1429,23 @@ const MessageCard = memo(function MessageCard({
     () => (isUser ? normalizeUserMessageMarkdown(message.content) : message.content),
     [isUser, message.content]
   )
-  const executionBlocks = !isUser ? (message.agentBlocks ?? []) : []
+  // 会话结束后把任务清单钉在尾部展示（用户反馈 2026-12-27）：done/error 事件
+  // 已在 reducer（agent-events.ts）里搬移新会话的块序；这里在渲染层兜底，让
+  // 重开的历史会话（清单仍停在原位的旧持久化数据）同样把最终清单展示在尾部。
+  // 流式期间保持事件顺序不动；清单已在末尾时为幂等 no-op。
+  const executionBlocks = !isUser
+    ? (() => {
+        const blocks = message.agentBlocks ?? []
+        if (message.status === 'streaming') return blocks
+        const tasksIndex = blocks.findIndex((block) => block.type === 'tasks')
+        if (tasksIndex < 0 || tasksIndex === blocks.length - 1) return blocks
+        return [
+          ...blocks.slice(0, tasksIndex),
+          ...blocks.slice(tasksIndex + 1),
+          blocks[tasksIndex]
+        ]
+      })()
+    : []
   const hasExecutionBlocks = executionBlocks.length > 0
   const hasResponseBlocks = executionBlocks.some(
     (block) => block.type === 'response' && Boolean(block.content.trim())
