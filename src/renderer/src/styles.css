@@ -5559,13 +5559,8 @@ div.agent-command-terminal pre {
   background: #151a23;
 }
 
-.permission-picker.full-access,
-.permission-picker.full-access .mac-select-trigger {
-  color: #ff9f0a;
-}
-
-.permission-picker.root-access,
-.permission-picker.root-access .mac-select-trigger {
+.permission-picker.root,
+.permission-picker.root .mac-select-trigger {
   color: #ff453a;
 }
 

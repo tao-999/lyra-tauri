@@ -2721,19 +2721,7 @@ export function ChatPanel(): React.JSX.Element {
       })
       return
     }
-    // Root 权限模式可访问本机任意路径，CWD 只是相对路径的默认值而非硬依赖：
-    // 即使资源管理器为空（未添加项目、未设置 CWD）也允许直接发送。
-    // 其余绑定工作区的权限模式仍要求先有项目，否则文件类工具没有可解析的根。
-    if (!workspaceRoot && agentPermissionMode !== 'root-access') {
-      addMessage(conversation.id, {
-        id: uid(),
-        role: 'assistant',
-        content: '请先在资源管理器添加项目并设置当前 CWD；或在输入框下方的权限选择里切换到「Root 权限」后直接发送。',
-        createdAt: Date.now(),
-        status: 'error'
-      })
-      return
-    }
+    // CWD 不再参与权限逻辑（2026-12-27）：纯信息用途，未添加项目也允许直接发送。
 
     const resolvedRequestModel = await withLatestLocalContext(requestModel)
     if (
@@ -3714,16 +3702,10 @@ export function ChatPanel(): React.JSX.Element {
 
         <div className="composer-footer-controls">
           <div
-            className={`permission-picker${
-              agentPermissionMode === 'full-access'
-                ? ' full-access'
-                : agentPermissionMode === 'root-access'
-                  ? ' root-access'
-                  : ''
-            }`}
-            title="控制 Agent 可执行的操作；无权限仅联网与出图，完全权限免确认但仍限工作区内，Root 权限可访问本机任意路径，请谨慎使用"
+            className={`permission-picker${agentPermissionMode === 'root' ? ' root' : ''}`}
+            title="控制 Agent 可执行的操作：手动 = 写操作经用户审批；智能 = AI 自己判断哪些需要审批；Root = 全部直接执行，文件读写与检索全走 terminal"
           >
-            {agentPermissionMode === 'full-access' || agentPermissionMode === 'root-access' ? (
+            {agentPermissionMode === 'root' ? (
               <ShieldAlert size={13} />
             ) : (
               <ShieldCheck size={13} />
@@ -3732,12 +3714,9 @@ export function ChatPanel(): React.JSX.Element {
               value={agentPermissionMode}
               ariaLabel="Agent 权限"
               groups={[{ options: [
-                { value: 'no-access', label: '无权限' },
-                { value: 'read-only', label: '只读' },
-                { value: 'read-write-manual', label: '手动' },
-                { value: 'read-write-auto', label: '自动' },
-                { value: 'full-access', label: '完全' },
-                { value: 'root-access', label: 'Root' }
+                { value: 'manual', label: '手动' },
+                { value: 'smart', label: '智能' },
+                { value: 'root', label: 'Root' }
               ] }]}
               onChange={(value) => setAgentPermissionMode(value as AgentPermissionMode)}
             />

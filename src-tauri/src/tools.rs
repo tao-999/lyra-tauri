@@ -38,24 +38,9 @@ fn resolve(root: &str, path: &str) -> Result<PathBuf, String> {
         candidate
     };
     if candidate.is_absolute() {
-        // root-access 档放行任意绝对路径；其余档围回工作区（对齐 Electron
-        // assertContainedPath：越界报错而不是静默拼进 root 变成 os error 3）。
-        let mode = current_permission_mode();
-        if mode == "root-access" {
-            return Ok(candidate);
-        }
-        let root_canonical = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
-        let target_canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate.clone());
-        if target_canonical.starts_with(&root_canonical) {
-            return Ok(target_canonical);
-        }
-        // 不存在的路径（write_file 新建场景）：用词法前缀判断。
-        let root_lexical = root_canonical.to_string_lossy().trim_end_matches('/').to_string();
-        let target_str = target_canonical.to_string_lossy().replace('\\', "/");
-        if target_str.starts_with(&root_lexical) {
-            return Ok(target_canonical);
-        }
-        return Err(format!("目标路径超出当前工作区：{path}（工作区：{root}）"));
+        // CWD 不再参与权限逻辑（2026-12-27 用户拍板）：全档放行任意绝对路径
+        // （含上面的 ~ 展开）；工作区只是相对路径的默认 base 与信息提示。
+        return Ok(candidate);
     }
     Ok(Path::new(root).join(candidate))
 }
@@ -76,27 +61,6 @@ pub fn set_current_progress_request_id(id: &str) {
 
 pub fn current_progress_request_id() -> String {
     CURRENT_PROGRESS_REQUEST_ID.with(|cell| cell.borrow().clone())
-}
-
-/// 当前工具执行链的权限模式（resolve 围合用）：root-access 放行任意绝对路径，
-/// 其余档把绝对路径围回工作区，越界报错（对齐 Electron workspace-text.ts
-/// resolveInWorkspace + assertContainedPath 的 12 个调用点）。
-fn permission_modes() -> &'static Mutex<HashMap<String, String>> {
-    static MODES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    MODES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub fn set_permission_mode(request_id: &str, mode: &str) {
-    permission_modes().lock().unwrap().insert(request_id.to_string(), mode.to_string());
-}
-
-pub fn clear_permission_mode(request_id: &str) {
-    permission_modes().lock().unwrap().remove(request_id);
-}
-
-fn current_permission_mode() -> String {
-    let request_id = current_progress_request_id();
-    permission_modes().lock().ok().and_then(|modes| modes.get(&request_id).cloned()).unwrap_or_default()
 }
 
 /// 后台命令输出队列（对齐 Electron backgroundCommandOutputs）：terminal 工具
@@ -244,7 +208,8 @@ pub fn tool_definitions(names: &[String]) -> Value {
                             "cd": { "type": "string", "description": "Working directory, workspace-relative or absolute; defaults to the workspace root" },
                             "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Optional timeout in milliseconds; default 120000, at most 600000" },
                             "head_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the first N output lines to the model" },
-                            "tail_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the last N output lines; when both are set, the head and tail segments are kept with the omitted middle annotated" }
+                            "tail_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the last N output lines; when both are set, the head and tail segments are kept with the omitted middle annotated" },
+                            "confirm_with_user": { "type": "boolean", "description": "Smart tier only: set true when you judge this command needs user confirmation (deleting or overwriting data, or the intent is unclear); omit or false runs directly. Manual tier: ignored — commands always ask the user. Root tier: commands run directly." }
                         },
                         "required": ["command"]
                     }
@@ -296,7 +261,8 @@ pub fn tool_definitions(names: &[String]) -> Value {
                         "properties": {
                             "path": { "type": "string" },
                             "content": { "type": "string", "description": "Full file content; an empty string clears the file" },
-                            "overwrite": { "type": "boolean", "description": "Whether to really replace an existing file that was not read during this run; default false" }
+                            "overwrite": { "type": "boolean", "description": "Whether to really replace an existing file that was not read during this run; default false" },
+                            "confirm_with_user": { "type": "boolean", "description": "Smart tier only: set true when you judge this write needs user confirmation (overwriting something important, or the user's intent is unclear); omit or false runs directly. Manual tier: ignored — writes always ask the user. Root tier: this tool is not provided." }
                         },
                         "required": ["path", "content"]
                     }
@@ -312,7 +278,8 @@ pub fn tool_definitions(names: &[String]) -> Value {
                         "additionalProperties": false,
                         "required": ["path", "edits"],
                         "properties": {
-                            "path": { "type": "string", "description": "Required: workspace-relative target file" },
+                            "path": { "type": "string", "description": "Required: workspace-relative target file; absolute paths and ~/ are also accepted" },
+                            "confirm_with_user": { "type": "boolean", "description": "Smart tier only: set true when you judge this edit needs user confirmation (deleting or mass-replacing content, or the user's intent is unclear); omit or false runs directly. Manual tier: ignored — writes always ask the user. Root tier: this tool is not provided." },
                             "edits": {
                                 "type": "array",
                                 "description": "Required: the edits to apply in order, at least one item",
@@ -2225,21 +2192,6 @@ async fn tool_diagnostics(root: &str, relative_path: &str) -> Result<String, Str
     .unwrap_or_default())
 }
 
-/// 破坏性命令检测（对齐 agent-workflow.ts commandContainsDestructiveOperation）。
-pub fn command_contains_destructive(command: &str) -> bool {
-    let patterns = [
-        r"(?i)(?:^|[;&|]\s*|\s)(rm|rmdir|rd|del|erase|unlink|shred|ri)(?:\s|$)",
-        r"(?i)\bremove-item\b",
-        r"(?i)\bgit\s+clean\b",
-        r"(?i)\bgit\s+reset\s+--hard\b",
-        r"(?i)\b(?:fs\.(?:rm|rmdir|unlink)|os\.(?:remove|unlink)|shutil\.rmtree)\s*\(",
-        r"(?i)\.unlink\s*\(",
-    ];
-    patterns
-        .iter()
-        .any(|pattern| regex::Regex::new(pattern).map(|regex| regex.is_match(command)).unwrap_or(false))
-}
-
 /// 带会话历史归档的完整执行（对齐 agent.ts readLocalSourceContent）：
 /// read_file 的 @history/ 虚拟路径从归档取文，其余行为与 execute_tool_with_web 一致。
 pub async fn execute_tool_with_sources(
@@ -2417,39 +2369,23 @@ fn legacy_write_tool_call(root: &str, name: &str, args: &Value) -> Result<(&'sta
     }
 }
 
-/// 按权限模式裁剪工具名清单。
+/// 按权限模式裁剪工具名清单（2026-12-27 三档重构：manual/smart/root，
+/// CWD 不再参与权限逻辑，只作信息与相对路径默认 base）。
+///
+/// - manual/smart 共用同一工具面，只差审批策略（agent.rs 消费）：
+///   manual = 写类必审批；smart = 模型自己用 confirm_with_user 判断。
+/// - root = 只传 terminal 与非文件工具：读、写、检索全部由模型自己用
+///   terminal 做（cat/type/rg/dir/重定向），专职文件工具没必要，顺带消灭
+///   grep 锁工作区根的跨项目盲区（2026-12-27 用户拍板）。
+/// - find_path/list_directory 全档移除：read-only 档已不存在（2026-12-27），
+///   各档都有 terminal，探索用 dir/where/rg --files（2026-12 决策的延伸）。
+/// - generate_image/update_tasks 由调用方恒追加，MCP 工具另行追加。
 pub fn tools_for_permission(mode: &str) -> Vec<&'static str> {
     match mode {
-        // 无权限档唯一允许的工具白名单（对齐 agent.ts NO_ACCESS_TOOL_WHITELIST）：
-        // 仅联网检索与出图；generate_image 由调用方另行追加。
-        "no-access" => vec!["search_web", "fetch"],
-        "read-only" => vec!["read_file", "list_directory", "find_path", "grep", "search_web", "fetch", "diagnostics"],
-        // 对齐 Electron 版：全量注册，terminal 在 manual 档靠审批拦截、auto 档含删除时拦截。
-        // list_directory / find_path 已从有 terminal 的档位摘除（2026-12 决策）：
-        // 列目录/找文件让模型用 terminal（dir / where / rg --files）顺手做，
-        // 少两个专职工具、少一层 schema；read-only 档没有 terminal（命令可写盘，
-        // 放进来就是只读保证的漏洞），探索只能靠这两个工具，必须保留。
-        "read-write-manual" | "read-write-auto" => {
-            vec!["read_file", "grep", "search_web", "fetch", "diagnostics", "write_file", "edit_file", "terminal"]
-        }
-        // full-access 仍围在工作区内，grep 锁根不是缺陷，保留。
-        "full-access" => vec![
-            "read_file",
-            "grep",
-            "search_web",
-            "fetch",
-            "diagnostics",
-            "write_file",
-            "edit_file",
-            "terminal",
-        ],
-        // root-access（Root 档）不传 grep（2026-12-27 用户拍板）：grep 锁死在
-        // 工作区根、无法跨项目检索——实锤：工作区在 A 项目时模型检索 B 项目
-        // 的文件恒 0 命中（而 read_file/terminal 本来就放行任意绝对路径，反差
-        // 刺眼）。Root 档的内容检索由模型自己用 terminal rg 做（任意路径），
-        // 与 find_path/list_directory 从有 terminal 档位摘除同一决策。
+        "root" => vec!["terminal", "search_web", "fetch", "diagnostics"],
         _ => vec![
             "read_file",
+            "grep",
             "search_web",
             "fetch",
             "diagnostics",
@@ -2470,18 +2406,33 @@ mod permission_tier_tests {
     use super::tools_for_permission;
 
     #[test]
-    fn root_access_tier_omits_grep_other_tiers_keep_it() {
-        // 2026-12-27 用户拍板：Root 档不传 grep（锁工作区根、无法跨项目检索），
-        // 检索由模型自己用 terminal rg 做；full-access 仍围在工作区内，保留 grep。
-        let root_tools = tools_for_permission("root-access");
-        assert!(!root_tools.contains(&"grep"), "Root 档不应含 grep");
-        assert!(root_tools.contains(&"terminal"), "Root 档应保留 terminal（检索靠它）");
-        assert!(tools_for_permission("full-access").contains(&"grep"), "full-access 档应保留 grep");
-        // 没有 terminal 的档位必须保留 grep（read-only 里它是唯一检索手段）。
-        assert!(tools_for_permission("read-only").contains(&"grep"), "read-only 档应保留 grep");
-        assert!(
-            tools_for_permission("read-write-auto").contains(&"grep"),
-            "read-write-auto 档应保留 grep"
-        );
+    fn root_tier_is_terminal_and_network_only() {
+        // 2026-12-27 用户拍板：Root 档只传 terminal 与非文件工具——读、写、
+        // 检索全由模型用 terminal 做（cat/rg/dir/重定向），专职文件工具不传。
+        let root_tools = tools_for_permission("root");
+        for absent in ["read_file", "grep", "write_file", "edit_file", "find_path", "list_directory"] {
+            assert!(!root_tools.contains(&absent), "Root 档不应含 {absent}");
+        }
+        assert!(root_tools.contains(&"terminal"), "Root 档应保留 terminal");
+        assert!(root_tools.contains(&"search_web"), "Root 档应保留联网检索");
+        assert!(root_tools.contains(&"diagnostics"), "Root 档应保留 diagnostics");
+    }
+
+    #[test]
+    fn manual_and_smart_share_the_full_surface() {
+        // 手动与智能共用工具面，只差审批策略；find_path/list_directory 全档
+        // 移除（read-only 档已不存在，各档都有 terminal）。
+        let expected: Vec<&str> = vec![
+            "read_file",
+            "grep",
+            "search_web",
+            "fetch",
+            "diagnostics",
+            "write_file",
+            "edit_file",
+            "terminal",
+        ];
+        assert_eq!(tools_for_permission("manual"), expected);
+        assert_eq!(tools_for_permission("smart"), expected);
     }
 }

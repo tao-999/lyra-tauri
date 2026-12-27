@@ -623,7 +623,7 @@ export const useAppStore = create<AppStore>()(
       grepContextLines: 1,
       modelParams: defaultModelParams,
       skills: [],
-      agentPermissionMode: 'read-write-manual',
+      agentPermissionMode: 'manual',
       confirmCreateDelete: true,
       agentApprovals: {},
       agentCheckpoints: [],
@@ -1159,21 +1159,18 @@ export const useAppStore = create<AppStore>()(
         if (state.workspaceRoot && !state.workspaceRoots?.length) {
           state.workspaceRoots = [state.workspaceRoot]
         }
+        // 三档重构（2026-12-27）：旧六档持久化值迁移——
+        // no-access/read-only/read-write-manual → manual；read-write-auto → smart；
+        // full-access/root-access/machine-access → root；未知值兜底 manual。
         const legacyPermissionMode = state.agentPermissionMode as string | undefined
         state.agentPermissionMode =
-          legacyPermissionMode === 'no-access'
-            ? 'no-access'
-            : legacyPermissionMode === 'read-only'
-            ? 'read-only'
-            : legacyPermissionMode === 'machine-access'
-              ? 'root-access'
-              : legacyPermissionMode === 'full-access' || legacyPermissionMode === 'root-access'
-                ? legacyPermissionMode
-                : legacyPermissionMode === 'auto-edit' || legacyPermissionMode === 'full-auto'
-                  ? 'read-write-auto'
-                  : legacyPermissionMode === 'read-write-auto'
-                    ? 'read-write-auto'
-                    : 'read-write-manual'
+          legacyPermissionMode === 'manual' || legacyPermissionMode === 'smart' || legacyPermissionMode === 'root'
+            ? legacyPermissionMode
+            : legacyPermissionMode === 'full-access' || legacyPermissionMode === 'root-access' || legacyPermissionMode === 'machine-access'
+              ? 'root'
+              : legacyPermissionMode === 'read-write-auto' || legacyPermissionMode === 'auto-edit' || legacyPermissionMode === 'full-auto'
+                ? 'smart'
+                : 'manual'
         if (!state.editorTheme) state.editorTheme = 'one-dark-pro'
         if (typeof state.editorLineHeight !== 'number') state.editorLineHeight = 24
         if (typeof state.confirmCreateDelete !== 'boolean') state.confirmCreateDelete = true

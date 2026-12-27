@@ -256,18 +256,19 @@ fn build_system_prompt(request: &Value) -> String {
     let permission_mode = request
         .get("permissionMode")
         .and_then(Value::as_str)
-        .unwrap_or("read-write-manual");
-    let root_access = permission_mode == "root-access";
-    // full-access 与 root-access 根本不弹审批；其余模式下删除总是确认。
-    let delete_needs_approval = permission_mode != "full-access" && !root_access;
+        .unwrap_or("manual");
+    let root_access = permission_mode == "root";
+    // 三档重构（2026-12-27）：manual = 写类必审批；smart = 模型自己用
+    // confirm_with_user 判断（纯判断，无后端硬规则）；root = 免审批。
     let model_tool_scope_instruction = match permission_mode {
-        "no-access" => "自主模式已开启（无权限）：本会话没有任何本地文件、目录或命令工具；只开放 search_web、fetch 联网检索与 generate_image 出图。禁止尝试读写本地文件或执行命令，任务只能基于联网资料与用户输入完成。",
-        "read-only" => "自主模式已开启：从首轮开始开放 update_tasks 与全部读取、检索、网页工具，写入类工具不发送给模型；任务清单由模型自主决定是否调用。",
-        "root-access" => "自主模式已开启（Root 权限）：所有写操作与命令免确认执行；文件工具的 path 除工作区相对路径外，还支持任意绝对路径（如 C:\\Users\\... 或 ~/...），可读写本机任意位置；命令也不受 CWD 路径限制。本档不提供 grep 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区）。",
-        _ => "自主模式已开启：从首轮开始开放 update_tasks 与当前权限允许的全部工具，由模型自主决定是否建立任务清单、调用其他工具及调用顺序。"
+        "root" => "自主模式已开启（Root 权限）：所有操作免确认直接执行，无审批弹窗。不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成（cat/type/rg/dir/重定向等），支持本机任意路径（绝对路径或 ~/，不限当前工作区）。",
+        "smart" => "自主模式已开启（智能）：读取与检索直接执行；写操作由你自己判断——常规操作直接执行，删除/覆盖文件、或用户意图不明时置 confirm_with_user=true 请求用户确认。",
+        _ => "自主模式已开启（手动）：读取与检索直接执行；写操作（write_file/edit_file/terminal）经用户审批后执行。",
     };
     let workspace_root = request.get("workspaceRoot").and_then(Value::as_str).unwrap_or(".");
-    let workspace_line = format!("当前工作区：{workspace_root}");
+    // CWD 不再参与权限逻辑（2026-12-27）：纯信息——告诉模型用户当前项目目录
+    // 在哪，兼作相对路径的默认 base；各档都放行绝对路径与 ~/。
+    let workspace_line = format!("当前项目目录（CWD，仅供参考）：{workspace_root}——相对路径默认在这里解析；也支持绝对路径与 ~/，不限本目录。");
     let permission_line = format!("当前权限模式：{permission_mode}。{model_tool_scope_instruction}");
     let body_parts: Vec<Option<&str>> = vec![
         Some("你是运行在个人电脑中的 Lyra。当前为自主 Agent 模式：程序不规定理解、Tasks 或执行阶段，也不强制建立任务清单。update_tasks 与当前权限允许的其他工具从首轮起全部开放，请依据用户目标自行决定是否建立清单、调用顺序和结束时机。"),
@@ -281,13 +282,13 @@ fn build_system_prompt(request: &Value) -> String {
         Some("工具调用必须使用工具列表中的真实函数名与符合 JSON Schema 的参数。工具执行结果属于当前任务上下文，请结合结果自主继续或结束。"),
         Some(permission_line.as_str()),
         Some(if root_access {
-            "文件工具可用绝对路径读写本机任意位置，命令也不受 CWD 限制。删除文件、删除目录及包含删除逻辑的命令始终需要用户确认。"
-        } else if delete_needs_approval {
-            "全部文件与命令工具只能在当前 CWD 内运行。删除文件、删除目录及包含删除逻辑的命令始终需要用户确认。"
+            "无审批弹窗：所有操作直接执行。不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成，支持本机任意路径。"
+        } else if permission_mode == "smart" {
+            "写操作由你自己判断：常规的直接执行，删除/覆盖/意图不明时置 confirm_with_user=true 请求用户确认。路径支持绝对路径与 ~/，不限当前项目目录。"
         } else {
-            "全部文件与命令工具只能在当前 CWD 内运行。当前权限下所有操作直接执行，不会弹出确认。"
+            "写操作经用户审批后执行；读取与检索直接执行。路径支持绝对路径与 ~/，不限当前项目目录。"
         }),
-        Some("用户未表达写入意图时不得修改文件。文件工具路径使用工作区相对路径。"),
+        Some("用户未表达写入意图时不得修改文件。文件路径默认用工作区相对路径，也支持绝对路径与 ~/。"),
         Some("任务完成后直接给出简洁结果并结束，禁止等待下一个任务。"),
     ];
     // body_parts 全部是 Some(&str)（历史段落恒在），join 即完整 system 正文。
@@ -429,7 +430,7 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_e
         .rev()
         .collect();
 
-    // root-access 档没有 grep 工具（2026-12-27 用户拍板：grep 锁工作区根、
+    // root 档没有 grep 工具（2026-12-27 用户拍板：grep 锁工作区根、
     // 无法跨项目检索），索引头部的检索指引必须同步改口，否则模型照着
     // 「search="grep"」去找工具会扑空。
     let head: Vec<String> = if root_access {
@@ -1258,7 +1259,7 @@ async fn run_agent(
     let permission_mode = request
         .get("permissionMode")
         .and_then(Value::as_str)
-        .unwrap_or("read-write-auto")
+        .unwrap_or("manual")
         .to_string();
     // 消息数组（对齐 agent.ts runAgent）：system + completed 包装历史 + turn boundary
     // + <current_task> 尾部任务消息。objective 必须作为最后一条 user 消息出现，
@@ -1451,7 +1452,7 @@ async fn run_agent(
     // 必须在（Electron 原版恒建；移植版曾把整个索引门在归档非空上，模型被问
     // 「哪些文件没使用」时手里没有清单，只能凭空幻觉路径）。归档为空时索引
     // 自然只有文件清单、没有 @history/ 区段。
-    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled, permission_mode == "root-access"));
+    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled, permission_mode == "root"));
 
     // 工具结果预算（对齐 toolResultCharBudget）：按模型窗口折算，未知窗口取保守值。
     let tool_result_budget = crate::tools::tool_result_char_budget(crate::llm::model_limit_tokens(&model));
@@ -1925,7 +1926,6 @@ async fn run_agent(
             // tool_call_id + 进度发射器（tool_progress 事件 → 操作块实时追加）。
             crate::tools::set_current_progress_request_id(&request_id);
             crate::agent::set_active_tool_call(&request_id, &call_id);
-            crate::tools::set_permission_mode(&request_id, &permission_mode);
             {
                 let app_clone = app.clone();
                 let request_id_clone = request_id.clone();
@@ -1953,18 +1953,14 @@ async fn run_agent(
                 "toolCallId": call_id
             }));
 
-            // manual 模式下写类工具先审批；auto 模式下破坏性命令也要审批
-            // （对齐 shouldRequestToolApproval：risk=command → manual 或含删除操作）。
+            // 审批策略（2026-12-27 三档重构）：manual = 写类必审批；
+            // smart = 模型自己用 confirm_with_user 判断（纯判断，无后端硬规则）；
+            // root = 免审批（且工具面本就没有写类工具）。
             let mut approved = true;
-            let needs_approval = if permission_mode == "full-access" || permission_mode == "root-access" {
-                false
-            } else if name == "terminal" {
-                permission_mode == "read-write-manual"
-                    || crate::tools::command_contains_destructive(
-                        args.get("command").and_then(Value::as_str).unwrap_or_default(),
-                    )
-            } else {
-                permission_mode == "read-write-manual" && crate::tools::is_write_tool(&name)
+            let needs_approval = match permission_mode.as_str() {
+                "root" => false,
+                "smart" => args.get("confirm_with_user").and_then(Value::as_bool).unwrap_or(false),
+                _ => crate::tools::is_write_tool(&name),
             };
             if needs_approval {
                 approved = request_approval(app, state, &request_id, &name, &args).await?;
@@ -2148,10 +2144,9 @@ async fn run_agent(
         "content": format!("连续 {MAX_AGENT_ROUNDS} 轮工具调用后仍未产出最终回答（上限 {MAX_AGENT_ROUNDS} 轮）。可发送新消息让它基于已有证据继续作答，或调整任务描述。")
     }));
     unregister_file_change_listener(&workspace_root, &request_id);
-    // 工具执行链上下文清理：进度发射器 + 活跃 tool_call_id + 权限模式 + 让位检查器。
+    // 工具执行链上下文清理：进度发射器 + 活跃 tool_call_id + 让位检查器。
     crate::agent::clear_tool_progress_emitter(&request_id);
     crate::agent::clear_active_tool_call(&request_id);
-    crate::tools::clear_permission_mode(&request_id);
     crate::tools::clear_terminal_yield_checker(&request_id);
     Ok(tracker.visible_usage())
 }
