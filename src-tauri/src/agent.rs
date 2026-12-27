@@ -263,7 +263,7 @@ fn build_system_prompt(request: &Value) -> String {
     let model_tool_scope_instruction = match permission_mode {
         "no-access" => "自主模式已开启（无权限）：本会话没有任何本地文件、目录或命令工具；只开放 search_web、fetch 联网检索与 generate_image 出图。禁止尝试读写本地文件或执行命令，任务只能基于联网资料与用户输入完成。",
         "read-only" => "自主模式已开启：从首轮开始开放 update_tasks 与全部读取、检索、网页工具，写入类工具不发送给模型；任务清单由模型自主决定是否调用。",
-        "root-access" => "自主模式已开启（Root 权限）：所有写操作与命令免确认执行；文件工具的 path 除工作区相对路径外，还支持任意绝对路径（如 C:\\Users\\... 或 ~/...），可读写本机任意位置；命令也不受 CWD 路径限制。",
+        "root-access" => "自主模式已开启（Root 权限）：所有写操作与命令免确认执行；文件工具的 path 除工作区相对路径外，还支持任意绝对路径（如 C:\\Users\\... 或 ~/...），可读写本机任意位置；命令也不受 CWD 路径限制。本档不提供 grep 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区）。",
         _ => "自主模式已开启：从首轮开始开放 update_tasks 与当前权限允许的全部工具，由模型自主决定是否建立任务清单、调用其他工具及调用顺序。"
     };
     let workspace_root = request.get("workspaceRoot").and_then(Value::as_str).unwrap_or(".");
@@ -390,7 +390,7 @@ pub fn read_local_source_content(workspace_root: &str, archive: &[Value], source
 /// 本地资料索引（对齐 buildLocalResourceIndex）：CWD 文件清单 + 历史虚拟路径，
 /// 作为最高优先级资料源注入首轮 user 消息。
 /// history_enabled=false 时 @history/ 区段标记不可用（对齐 agent.ts:345-356）。
-fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_enabled: bool) -> String {
+fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_enabled: bool, root_access: bool) -> String {
     let mut paths: Vec<String> = Vec::new();
     fn walk(root: &std::path::Path, base: &std::path::Path, paths: &mut Vec<String>) {
         if paths.len() >= 320 {
@@ -429,18 +429,32 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_e
         .rev()
         .collect();
 
-    let mut lines: Vec<String> = vec![
-        "<local_resource_index priority=\"highest\" search=\"grep\" read=\"read_file\">".to_string(),
-        format!("CWD：{workspace_root}"),
-        "本地资料优先级：最高。检索时优先 grep 全局本地资料；只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
-        if history_enabled {
-            "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件、会话历史虚拟文件与 60 分钟论文缓存。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
-        } else {
-            "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件与 60 分钟论文缓存；用户已关闭会话历史读取，@history/ 虚拟文件不可用。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
-        },
-        "排序与读取规则：grep.order=desc 用于优先定位文件靠后的最新剧情，grep.order=asc 用于优先定位文件靠前的久远剧情，默认 asc。每个命中只带前后各 1 行窗口；确认相关后，把命中的 path 与 around_line 交给 read_file 继续读取。".to_string(),
-        format!("项目文件路径（{}{}）：", paths.len(), if paths.len() >= 320 { "+" } else { "" }),
-    ];
+    // root-access 档没有 grep 工具（2026-12-27 用户拍板：grep 锁工作区根、
+    // 无法跨项目检索），索引头部的检索指引必须同步改口，否则模型照着
+    // 「search="grep"」去找工具会扑空。
+    let head: Vec<String> = if root_access {
+        vec![
+            "<local_resource_index priority=\"highest\" search=\"terminal rg\" read=\"read_file\">".to_string(),
+            format!("CWD：{workspace_root}"),
+            "本地资料优先级：最高。本档没有 grep 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区）。检索时先看下面的文件清单；跨项目检索直接给 rg 传绝对路径。只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
+            "下面的 CWD 文件清单只是本项目提示；rg 用绝对路径可检索本机任意目录。".to_string(),
+            "读取规则：确认相关后，把命中的 path 与行号交给 read_file 继续读取（read_file 支持绝对路径）。".to_string(),
+        ]
+    } else {
+        vec![
+            "<local_resource_index priority=\"highest\" search=\"grep\" read=\"read_file\">".to_string(),
+            format!("CWD：{workspace_root}"),
+            "本地资料优先级：最高。检索时优先 grep 全局本地资料；只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
+            if history_enabled {
+                "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件、会话历史虚拟文件与 60 分钟论文缓存。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
+            } else {
+                "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件与 60 分钟论文缓存；用户已关闭会话历史读取，@history/ 虚拟文件不可用。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
+            },
+            "排序与读取规则：grep.order=desc 用于优先定位文件靠后的最新剧情，grep.order=asc 用于优先定位文件靠前的久远剧情，默认 asc。每个命中只带前后各 1 行窗口；确认相关后，把命中的 path 与 around_line 交给 read_file 继续读取。".to_string(),
+        ]
+    };
+    let mut lines: Vec<String> = head;
+    lines.push(format!("项目文件路径（{}{}）：", paths.len(), if paths.len() >= 320 { "+" } else { "" }));
     if paths.is_empty() {
         lines.push("[当前 CWD 暂无可列出文件]".to_string());
     } else {
@@ -1437,7 +1451,7 @@ async fn run_agent(
     // 必须在（Electron 原版恒建；移植版曾把整个索引门在归档非空上，模型被问
     // 「哪些文件没使用」时手里没有清单，只能凭空幻觉路径）。归档为空时索引
     // 自然只有文件清单、没有 @history/ 区段。
-    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled));
+    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled, permission_mode == "root-access"));
 
     // 工具结果预算（对齐 toolResultCharBudget）：按模型窗口折算，未知窗口取保守值。
     let tool_result_budget = crate::tools::tool_result_char_budget(crate::llm::model_limit_tokens(&model));

@@ -2432,9 +2432,24 @@ pub fn tools_for_permission(mode: &str) -> Vec<&'static str> {
         "read-write-manual" | "read-write-auto" => {
             vec!["read_file", "grep", "search_web", "fetch", "diagnostics", "write_file", "edit_file", "terminal"]
         }
-        _ => vec![
+        // full-access 仍围在工作区内，grep 锁根不是缺陷，保留。
+        "full-access" => vec![
             "read_file",
             "grep",
+            "search_web",
+            "fetch",
+            "diagnostics",
+            "write_file",
+            "edit_file",
+            "terminal",
+        ],
+        // root-access（Root 档）不传 grep（2026-12-27 用户拍板）：grep 锁死在
+        // 工作区根、无法跨项目检索——实锤：工作区在 A 项目时模型检索 B 项目
+        // 的文件恒 0 命中（而 read_file/terminal 本来就放行任意绝对路径，反差
+        // 刺眼）。Root 档的内容检索由模型自己用 terminal rg 做（任意路径），
+        // 与 find_path/list_directory 从有 terminal 档位摘除同一决策。
+        _ => vec![
+            "read_file",
             "search_web",
             "fetch",
             "diagnostics",
@@ -2448,4 +2463,25 @@ pub fn tools_for_permission(mode: &str) -> Vec<&'static str> {
 /// 写类工具（manual 模式下需要审批）。
 pub fn is_write_tool(name: &str) -> bool {
     matches!(name, "write_file" | "edit_file" | "terminal")
+}
+
+#[cfg(test)]
+mod permission_tier_tests {
+    use super::tools_for_permission;
+
+    #[test]
+    fn root_access_tier_omits_grep_other_tiers_keep_it() {
+        // 2026-12-27 用户拍板：Root 档不传 grep（锁工作区根、无法跨项目检索），
+        // 检索由模型自己用 terminal rg 做；full-access 仍围在工作区内，保留 grep。
+        let root_tools = tools_for_permission("root-access");
+        assert!(!root_tools.contains(&"grep"), "Root 档不应含 grep");
+        assert!(root_tools.contains(&"terminal"), "Root 档应保留 terminal（检索靠它）");
+        assert!(tools_for_permission("full-access").contains(&"grep"), "full-access 档应保留 grep");
+        // 没有 terminal 的档位必须保留 grep（read-only 里它是唯一检索手段）。
+        assert!(tools_for_permission("read-only").contains(&"grep"), "read-only 档应保留 grep");
+        assert!(
+            tools_for_permission("read-write-auto").contains(&"grep"),
+            "read-write-auto 档应保留 grep"
+        );
+    }
 }
