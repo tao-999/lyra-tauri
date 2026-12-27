@@ -3702,7 +3702,7 @@ export function ChatPanel(): React.JSX.Element {
 
         <div className="composer-footer-controls">
           <div
-            className={`permission-picker${agentPermissionMode === 'root' ? ' root' : ''}`}
+            className={`permission-picker${agentPermissionMode === 'root' ? ' root' : agentPermissionMode === 'smart' ? ' smart' : ''}`}
             title="控制 Agent 可执行的操作：手动 = 写操作经用户审批；智能 = AI 自己判断哪些需要审批；Root = 全部直接执行，文件读写与检索全走 terminal"
           >
             {agentPermissionMode === 'root' ? (
