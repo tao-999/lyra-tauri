@@ -256,14 +256,13 @@ fn build_system_prompt(request: &Value) -> String {
     let permission_mode = request
         .get("permissionMode")
         .and_then(Value::as_str)
-        .unwrap_or("manual");
+        .unwrap_or("smart");
     let root_access = permission_mode == "root";
-    // 三档重构（2026-12-27）：manual = 写类必审批；smart = 模型自己用
-    // confirm_with_user 判断（纯判断，无后端硬规则）；root = 免审批。
+    // 两档定案（2026-12-27）：smart = 模型自己用 confirm_with_user 判断
+    // （纯判断，无后端硬规则）；root = 免审批。手动档已移除。
     let model_tool_scope_instruction = match permission_mode {
         "root" => "自主模式已开启（Root 权限）：所有操作免确认直接执行，无审批弹窗。不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成（cat/type/rg/dir/重定向等），支持本机任意路径（绝对路径或 ~/，不限当前工作区）。",
-        "smart" => "自主模式已开启（智能）：读取与检索直接执行；写操作由你自己判断——常规操作直接执行，删除/覆盖文件、或用户意图不明时置 confirm_with_user=true 请求用户确认。",
-        _ => "自主模式已开启（手动）：读取与检索直接执行；写操作（write_file/edit_file/terminal）经用户审批后执行。",
+        _ => "自主模式已开启（智能）：读取与检索直接执行；写操作由你自己判断——常规操作直接执行，删除/覆盖文件、或用户意图不明时置 confirm_with_user=true 请求用户确认。",
     };
     let workspace_root = request.get("workspaceRoot").and_then(Value::as_str).unwrap_or(".");
     // CWD 不再参与权限逻辑（2026-12-27）：纯信息——告诉模型用户当前项目目录
@@ -283,10 +282,8 @@ fn build_system_prompt(request: &Value) -> String {
         Some(permission_line.as_str()),
         Some(if root_access {
             "无审批弹窗：所有操作直接执行。不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成，支持本机任意路径。"
-        } else if permission_mode == "smart" {
-            "写操作由你自己判断：常规的直接执行，删除/覆盖/意图不明时置 confirm_with_user=true 请求用户确认。路径支持绝对路径与 ~/，不限当前项目目录。"
         } else {
-            "写操作经用户审批后执行；读取与检索直接执行。路径支持绝对路径与 ~/，不限当前项目目录。"
+            "写操作由你自己判断：常规的直接执行，删除/覆盖/意图不明时置 confirm_with_user=true 请求用户确认。路径支持绝对路径与 ~/，不限当前项目目录。"
         }),
         Some("用户未表达写入意图时不得修改文件。文件路径默认用工作区相对路径，也支持绝对路径与 ~/。"),
         Some("任务完成后直接给出简洁结果并结束，禁止等待下一个任务。"),
@@ -1259,7 +1256,7 @@ async fn run_agent(
     let permission_mode = request
         .get("permissionMode")
         .and_then(Value::as_str)
-        .unwrap_or("manual")
+        .unwrap_or("smart")
         .to_string();
     // 消息数组（对齐 agent.ts runAgent）：system + completed 包装历史 + turn boundary
     // + <current_task> 尾部任务消息。objective 必须作为最后一条 user 消息出现，
@@ -1953,9 +1950,9 @@ async fn run_agent(
                 "toolCallId": call_id
             }));
 
-            // 审批策略（2026-12-27 三档重构）：manual = 写类必审批；
-            // smart = 模型自己用 confirm_with_user 判断（纯判断，无后端硬规则）；
-            // root = 免审批（且工具面本就没有写类工具）。
+            // 审批策略（2026-12-27 两档定案）：smart = 模型自己用
+            // confirm_with_user 判断（纯判断，无后端硬规则）；root = 免审批
+            // （且工具面本就没有写类工具）。未知/旧值落保守兜底：写类必审批。
             let mut approved = true;
             let needs_approval = match permission_mode.as_str() {
                 "root" => false,

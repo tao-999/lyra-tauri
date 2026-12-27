@@ -121,7 +121,7 @@ export type ModelOption = {
 
 export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
 
-export type AgentPermissionMode = 'manual' | 'smart' | 'root'
+export type AgentPermissionMode = 'smart' | 'root'
 
 export type AgentStep = {
   id: string

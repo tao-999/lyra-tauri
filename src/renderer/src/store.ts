@@ -623,7 +623,7 @@ export const useAppStore = create<AppStore>()(
       grepContextLines: 1,
       modelParams: defaultModelParams,
       skills: [],
-      agentPermissionMode: 'manual',
+      agentPermissionMode: 'smart',
       confirmCreateDelete: true,
       agentApprovals: {},
       agentCheckpoints: [],
@@ -1147,7 +1147,7 @@ export const useAppStore = create<AppStore>()(
     }),
     {
       name: 'local-agent-studio',
-      version: 24,
+      version: 25,
       storage: bufferedPersistStorage,
       skipHydration: true,
       migrate: (persisted) => {
@@ -1159,18 +1159,14 @@ export const useAppStore = create<AppStore>()(
         if (state.workspaceRoot && !state.workspaceRoots?.length) {
           state.workspaceRoots = [state.workspaceRoot]
         }
-        // 三档重构（2026-12-27）：旧六档持久化值迁移——
-        // no-access/read-only/read-write-manual → manual；read-write-auto → smart；
-        // full-access/root-access/machine-access → root；未知值兜底 manual。
+        // 两档定案（2026-12-27，手动档移除——用户：「太麻烦了，基本没鸟用」）：
+        // 旧持久化值迁移——root 系（root/full-access/root-access/machine-access）
+        // → root；其余（manual/smart/no-access/read-only/read-write-* 及未知值）→ smart。
         const legacyPermissionMode = state.agentPermissionMode as string | undefined
         state.agentPermissionMode =
-          legacyPermissionMode === 'manual' || legacyPermissionMode === 'smart' || legacyPermissionMode === 'root'
-            ? legacyPermissionMode
-            : legacyPermissionMode === 'full-access' || legacyPermissionMode === 'root-access' || legacyPermissionMode === 'machine-access'
-              ? 'root'
-              : legacyPermissionMode === 'read-write-auto' || legacyPermissionMode === 'auto-edit' || legacyPermissionMode === 'full-auto'
-                ? 'smart'
-                : 'manual'
+          legacyPermissionMode === 'root' || legacyPermissionMode === 'full-access' || legacyPermissionMode === 'root-access' || legacyPermissionMode === 'machine-access'
+            ? 'root'
+            : 'smart'
         if (!state.editorTheme) state.editorTheme = 'one-dark-pro'
         if (typeof state.editorLineHeight !== 'number') state.editorLineHeight = 24
         if (typeof state.confirmCreateDelete !== 'boolean') state.confirmCreateDelete = true

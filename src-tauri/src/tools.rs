@@ -209,7 +209,7 @@ pub fn tool_definitions(names: &[String]) -> Value {
                             "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Optional timeout in milliseconds; default 120000, at most 600000" },
                             "head_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the first N output lines to the model" },
                             "tail_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the last N output lines; when both are set, the head and tail segments are kept with the omitted middle annotated" },
-                            "confirm_with_user": { "type": "boolean", "description": "Smart tier only: set true when you judge this command needs user confirmation (deleting or overwriting data, or the intent is unclear); omit or false runs directly. Manual tier: ignored — commands always ask the user. Root tier: commands run directly." }
+                            "confirm_with_user": { "type": "boolean", "description": "Smart tier: set true when you judge this command needs user confirmation (deleting or overwriting data, or the intent is unclear); omit or false runs directly. Root tier: commands run directly." }
                         },
                         "required": ["command"]
                     }
@@ -262,7 +262,7 @@ pub fn tool_definitions(names: &[String]) -> Value {
                             "path": { "type": "string" },
                             "content": { "type": "string", "description": "Full file content; an empty string clears the file" },
                             "overwrite": { "type": "boolean", "description": "Whether to really replace an existing file that was not read during this run; default false" },
-                            "confirm_with_user": { "type": "boolean", "description": "Smart tier only: set true when you judge this write needs user confirmation (overwriting something important, or the user's intent is unclear); omit or false runs directly. Manual tier: ignored — writes always ask the user. Root tier: this tool is not provided." }
+                            "confirm_with_user": { "type": "boolean", "description": "Smart tier: set true when you judge this write needs user confirmation (overwriting something important, or the user's intent is unclear); omit or false runs directly. Root tier: this tool is not provided." }
                         },
                         "required": ["path", "content"]
                     }
@@ -279,7 +279,7 @@ pub fn tool_definitions(names: &[String]) -> Value {
                         "required": ["path", "edits"],
                         "properties": {
                             "path": { "type": "string", "description": "Required: workspace-relative target file; absolute paths and ~/ are also accepted" },
-                            "confirm_with_user": { "type": "boolean", "description": "Smart tier only: set true when you judge this edit needs user confirmation (deleting or mass-replacing content, or the user's intent is unclear); omit or false runs directly. Manual tier: ignored — writes always ask the user. Root tier: this tool is not provided." },
+                            "confirm_with_user": { "type": "boolean", "description": "Smart tier: set true when you judge this edit needs user confirmation (deleting or mass-replacing content, or the user's intent is unclear); omit or false runs directly. Root tier: this tool is not provided." },
                             "edits": {
                                 "type": "array",
                                 "description": "Required: the edits to apply in order, at least one item",
@@ -2369,16 +2369,16 @@ fn legacy_write_tool_call(root: &str, name: &str, args: &Value) -> Result<(&'sta
     }
 }
 
-/// 按权限模式裁剪工具名清单（2026-12-27 三档重构：manual/smart/root，
-/// CWD 不再参与权限逻辑，只作信息与相对路径默认 base）。
+/// 按权限模式裁剪工具名清单（2026-12-27 两档定案：smart/root；手动档移除——
+/// 用户「太麻烦了，基本没鸟用」。CWD 不参与权限逻辑，只作信息与相对路径默认 base）。
 ///
-/// - manual/smart 共用同一工具面，只差审批策略（agent.rs 消费）：
-///   manual = 写类必审批；smart = 模型自己用 confirm_with_user 判断。
-/// - root = 只传 terminal 与非文件工具：读、写、检索全部由模型自己用
+/// - smart：完整工具面，审批由模型自己用 confirm_with_user 判断（agent.rs 消费）。
+/// - root：只传 terminal 与非文件工具——读、写、检索全部由模型自己用
 ///   terminal 做（cat/type/rg/dir/重定向），专职文件工具没必要，顺带消灭
-///   grep 锁工作区根的跨项目盲区（2026-12-27 用户拍板）。
-/// - find_path/list_directory 全档移除：read-only 档已不存在（2026-12-27），
-///   各档都有 terminal，探索用 dir/where/rg --files（2026-12 决策的延伸）。
+///   grep 锁工作区根的跨项目盲区。
+/// - find_path/list_directory 全档移除（2026-12-27）：各档都有 terminal，
+///   探索用 dir/where/rg --files。
+/// - 未知/旧值落 `_` 分支 = 完整工具面（保守：审批侧按写类必审批兜底）。
 /// - generate_image/update_tasks 由调用方恒追加，MCP 工具另行追加。
 pub fn tools_for_permission(mode: &str) -> Vec<&'static str> {
     match mode {
@@ -2419,9 +2419,10 @@ mod permission_tier_tests {
     }
 
     #[test]
-    fn manual_and_smart_share_the_full_surface() {
-        // 手动与智能共用工具面，只差审批策略；find_path/list_directory 全档
-        // 移除（read-only 档已不存在，各档都有 terminal）。
+    fn smart_tier_carries_full_surface_and_legacy_falls_back_to_it() {
+        // 两档定案（2026-12-27）：smart 携带完整工具面；find_path/list_directory
+        // 全档移除（各档都有 terminal）。未知/旧值落 `_` 分支 = 完整工具面
+        // （保守兜底，审批侧落写类必审批）。
         let expected: Vec<&str> = vec![
             "read_file",
             "grep",
@@ -2432,7 +2433,7 @@ mod permission_tier_tests {
             "edit_file",
             "terminal",
         ];
-        assert_eq!(tools_for_permission("manual"), expected);
         assert_eq!(tools_for_permission("smart"), expected);
+        assert_eq!(tools_for_permission("manual"), expected); // 旧值落完整面
     }
 }
