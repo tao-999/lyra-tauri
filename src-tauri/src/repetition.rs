@@ -85,11 +85,19 @@ fn tokenize(text: &str) -> Vec<String> {
 // ── 周期检测常量（A 类逐字循环）──
 /// 滑动窗口：最近 512 token（spec 建议值）。
 const PERIOD_WINDOW_TOKENS: usize = 512;
-/// 周期范围 8~128 token（spec 建议值）。
-const PERIOD_MIN: usize = 8;
+/// 周期确认档下限 64（原 8；2026-12-27 双通道上调）：Markdown 表格的
+/// `|---|---|` 分隔线对任意偶数位移都「相等」，floor 8 下实测被当成
+/// 「周期 8 连续 3 次」连拦两轮正文（含表格回复各 ~100 token 在第 96 token
+/// 被斩）；思考通道同样会吐 md 表格，同抬。确认需窗口 ≥3×floor=192 token
+/// 的真周期：表格区（分隔线+数行 <192 token）静默；真·死循环形态是
+/// 「片段重复几百个」（用户口径），~192 token（约 2 秒解码）内照抓。
+/// 语义层（换词循环）不受影响。
+const PERIOD_MIN: usize = 64;
 const PERIOD_MAX: usize = 128;
 /// 2 周期疑似档只看中短周期：更长周期的「恰好两连同」多为巧合。
-const PERIOD_WARN_MIN: usize = 12;
+/// 下界跟确认档对齐（64）：低于确认下限的短周期两连（表格分隔线等）不报
+/// 疑似，免得状态栏常亮假警报。
+const PERIOD_WARN_MIN: usize = 64;
 const PERIOD_WARN_MAX: usize = 64;
 /// 检查频率：每积累 32 个新 token 一次（SSE 分块约 10~50 token，32 为实用粒度）。
 const PERIOD_CHECK_EVERY: usize = 32;
@@ -274,7 +282,7 @@ impl StreamRepetitionGuard {
                 }
             }
         }
-        // 2 周期疑似：中短周期（12~64）出现两连相同即报疑似。
+        // 2 周期疑似：周期 ≥64（与确认档同下限）出现两连相同即报疑似。
         for period in (PERIOD_WARN_MIN..=PERIOD_WARN_MAX).rev() {
             if window_len < period * 2 {
                 continue;
@@ -587,12 +595,30 @@ mod tests {
         assert!(feed(&mut guard, &text).is_none(), "多样文本不应触发任何检测");
     }
 
+    /// 64 个互不相同的 4 字母词：凑满周期确认档下限（floor 64 →
+    /// 疑似需窗口 ≥128 token、确认需 ≥192 token）。
+    fn unique_word(n: usize) -> String {
+        format!(
+            "{}{}{}{}",
+            (b'a' + (n / 17576) as u8) as char,
+            (b'a' + ((n / 676) % 26) as u8) as char,
+            (b'a' + ((n / 26) % 26) as u8) as char,
+            (b'a' + (n % 26) as u8) as char
+        )
+    }
+
+    fn cycle_64() -> String {
+        (0..64).map(unique_word).collect::<Vec<_>>().join(" ")
+    }
+
     #[test]
     fn period_detector_warns_on_two_adjacent_cycles() {
         let mut guard = StreamRepetitionGuard::new("reasoning");
-        // 14 token 的周期句：两个完整周期 + 填充（凑过 32 token 检查门槛）。
-        let cycle = "i need to check the current configuration of the system settings before deciding. ";
-        let signals = feed_all(&mut guard, &(cycle.repeat(2).to_string() + "some unique filler tokens here now "));
+        // 64-token 周期块（=floor）：两连相同报疑似；窗口需 ≥128 token，
+        // 尾缀填充保证不凑出第三连（否则升格确认）。
+        let cycle = cycle_64();
+        let text = format!("{} {} some unique filler tokens here now", cycle, cycle);
+        let signals = feed_all(&mut guard, &text);
         assert_eq!(signals, vec![("repetition", "warning")], "两连相同周期应报疑似且仅此一条");
     }
 
@@ -600,10 +626,23 @@ mod tests {
     fn period_detector_interrupts_on_three_adjacent_cycles() {
         let mut guard = StreamRepetitionGuard::new("reasoning");
         // 纯周期文本：先疑似（两连），周期接上后三连确认截断。
-        let cycle = "i need to check the current configuration of the system settings before deciding. ";
-        let signals = feed_all(&mut guard, &cycle.repeat(8));
+        let signals = feed_all(&mut guard, &(cycle_64() + " ").repeat(8));
         assert!(!signals.is_empty(), "周期文本应有信号");
         assert_eq!(signals.last(), Some(&("repetition", "interrupt")), "三连相同周期应确认截断");
+    }
+
+    #[test]
+    fn period_detector_ignores_markdown_table_furniture() {
+        // 回归（2026-12-27 误拦实锤）：md 表格的分隔线/重复行结构对任意
+        // 偶数位移都「相等」，floor 8 下被当成周期 8 连拦正文。floor 64 后
+        // 表格区（<192 token）必须全静默。
+        let mut guard = StreamRepetitionGuard::new("content");
+        let mut text = String::new();
+        for i in 0..12 {
+            text.push_str(&format!("| 列{} | 数据 | 说明文字 |\n|---|---|---|\n", i));
+        }
+        let signals = feed_all(&mut guard, &text);
+        assert!(signals.is_empty(), "表格结构不应触发周期检测，实际 {:?}", signals);
     }
 
     #[test]

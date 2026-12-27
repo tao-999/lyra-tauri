@@ -228,6 +228,17 @@ pub fn token_usage_from_payload(usage: &Value, timings: Option<&Value>) -> Value
     .fold(0.0f64, f64::max)
     .max(0.0);
 
+    // 缓存字段是否被服务端显式上报（哪怕报 0）：区分「真·未命中」与「该帧没带
+    // 缓存字段」。流尾 timings 帧常缺 cache_n，不能把缺字段当 0 累加。
+    let cached_reported = usage
+        .pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_f64).is_some()
+        || usage
+            .pointer("/input_tokens_details/cached_tokens").and_then(Value::as_f64).is_some()
+        || usage.get("prompt_cache_hit_tokens").and_then(Value::as_f64).is_some()
+        || usage.get("cache_read_input_tokens").and_then(Value::as_f64).is_some()
+        || usage.get("cached_tokens").and_then(Value::as_f64).is_some()
+        || timings.and_then(|value| value.get("cache_n")).and_then(Value::as_f64).is_some();
+
     let prompt_tokens = [
         usage.get("prompt_tokens").and_then(Value::as_f64).unwrap_or(0.0),
         usage.get("input_tokens").and_then(Value::as_f64).unwrap_or(0.0),
@@ -266,7 +277,7 @@ pub fn token_usage_from_payload(usage: &Value, timings: Option<&Value>) -> Value
         "totalTokens": prompt_rounded + completion_rounded,
         "estimated": false
     });
-    if cached_prompt_tokens > 0.0 {
+    if cached_prompt_tokens > 0.0 || cached_reported {
         result["cachedPromptTokens"] = json!((cached_prompt_tokens.round() as u64).min(prompt_rounded));
     }
     // 纯解码速度：引擎实测 predicted_per_second 优先；否则由等效时长推导。
@@ -749,6 +760,11 @@ pub struct ContextTracker {
     round_prompt_base: u64,
     /// 同 round_prompt_base，累计每次请求的前缀命中（C = Σ C_n）。
     round_cached_base: u64,
+    /// 本轮流式期间 live 实测帧（/slots 轮询、带 _live_cached 标记）里见过的最大
+    /// cachedPromptTokens。流尾终值帧不可靠：可能缺缓存字段（timings 帧无 cache_n），
+    /// 也可能显式上报偏小的 cached_tokens=0；finish_round 累加任务级 ΣC 时与终值取
+    /// max，否则整轮命中被加成 0（实测事故：ΣC 显示成了单次值 ×2 次）。
+    round_cached_seen: u64,
     pub compaction_pending: bool,
 }
 
@@ -768,6 +784,7 @@ impl ContextTracker {
             round_output_base: 0,
             round_prompt_base: 0,
             round_cached_base: 0,
+            round_cached_seen: 0,
             compaction_pending: false,
         }
     }
@@ -775,6 +792,7 @@ impl ContextTracker {
     /// 每轮开始时重置本轮增量记账基线（对齐 recordedRequestUsage = undefined）。
     pub fn reset_round(&mut self) {
         self.recorded_request_usage = None;
+        self.round_cached_seen = 0;
     }
 
     pub fn visible_usage(&self) -> Value {
@@ -814,6 +832,17 @@ impl ContextTracker {
             };
             self.ledger.record(&delta);
             self.recorded_request_usage = Some(usage.clone());
+            // 记住本轮 live /slots 实测帧里最大的缓存命中。流尾终值帧不可靠：
+            // 可能缺缓存字段（timings 帧无 cache_n），也可能显式上报 0（usage chunk
+            // 的 cached_tokens 实测会偏小——live 轮询看到 93,887 命中、终值帧记 0，
+            // 整轮命中被加成 0 的事故）。finish_round 累加 ΣC 时取 max(终值, 本值)。
+            // 只认带 _live_cached 标记的帧（slot.reused 服务端实测）：上一轮基线
+            // 兜底的帧不进 seen，冷缓存任务（服务端重启后第一轮）会被旧 reused 虚增。
+            if usage.get("_live_cached").and_then(Value::as_bool).unwrap_or(false) {
+                if let Some(cached) = usage.get("cachedPromptTokens").and_then(Value::as_u64) {
+                    self.round_cached_seen = self.round_cached_seen.max(cached);
+                }
+            }
         }
         // 缓存最近一次 usage（含估算）供 visible_usage 流式期间展示；
         // 估算只在没有更新实测值时生效（实测值总是后到、覆盖估算）。
@@ -825,6 +854,10 @@ impl ContextTracker {
         // 于是「输出跳得很快、输入永远不涨」——账本 UsageLedger 里其实始终
         // 是正确的累加值，只是这条展示通道把它绕过去了。
         let mut display = usage.clone();
+        // 内部来源标记不进渲染层/落盘（数据在 tracker 内已被 round_cached_seen 消费）。
+        if let Some(object) = display.as_object_mut() {
+            object.remove("_live_cached");
+        }
         let round_prompt = display.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
         let round_completion = display.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
         let round_cached = display.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
@@ -880,9 +913,37 @@ impl ContextTracker {
             self.ledger.record(&delta);
             // 任务级累计 += 本轮实测（下一轮的展示值以此为基线）：输入、输出、
             // 缓存命中三项必须同时累加，否则计数条会出现「输出跳、输入不跳」。
+            // 缓存命中 = max(流尾终值, 本轮 live 实测最大值)：终值帧可能缺字段，
+            // 也可能显式上报偏小的 cached_tokens=0（Basalt usage chunk 实测行为），
+            // 轮内 /slots 轮询帧是服务端实时 reused，两边取大才不丢整轮命中；
+            // 真冷缓存时 live 帧 reused=0/缺，seen 保持 0，不会虚增。
             self.round_output_base += usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
-            self.round_prompt_base += usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
-            self.round_cached_base += usage.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+            let round_prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+            self.round_prompt_base += round_prompt;
+            let final_cached = usage.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+            let round_cached = final_cached.max(self.round_cached_seen).min(round_prompt);
+            self.round_cached_base += round_cached;
+            // 诊断：本轮 ΣC 累加的三路证据同屏落盘（lyra-usage-progress.log），
+            // 事后「缓存命中只显示最后一轮」可直接判定是终值、seen 还是基线缺数。
+            {
+                let path = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|p| p.join("lyra-usage-progress.log")))
+                    .unwrap_or_else(|| std::path::PathBuf::from("lyra-usage-progress.log"));
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = writeln!(
+                        f,
+                        "finish: {{\"promptTokens\":{},\"finalCached\":{},\"liveSeen\":{},\"cachedAdded\":{},\"baseAfter\":{}}}",
+                        round_prompt,
+                        final_cached,
+                        self.round_cached_seen,
+                        round_cached,
+                        self.round_cached_base
+                    );
+                }
+            }
+            self.round_cached_seen = 0;
         }
         let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
         let completion = usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
@@ -1707,6 +1768,7 @@ pub async fn stream_chat_completion(
                          prefill_tok_s: f64,
                          tok_s: f64,
                          prefill_progress: u64,
+                         live_cached: bool,
                          on_usage_progress: &mut (dyn FnMut(Value) + Send + '_)| {
         let mut usage = json!({
             "promptTokens": prompt,
@@ -1727,6 +1789,11 @@ pub async fn stream_chat_completion(
         // 计数条显示「预填充 47%」而不是干等（对齐 Basalt web slot 卡的进度条）。
         if prefill_progress > 0 {
             usage["prefillProgress"] = json!(prefill_progress.min(100));
+        }
+        // 来源标记：cached 来自 live /slots 轮询（slot.reused>0）而非上一轮基线兜底。
+        // ContextTracker 只把带标记的帧计入轮内实测兜底（round_cached_seen）。
+        if live_cached && cached > 0 {
+            usage["_live_cached"] = json!(true);
         }
         // 诊断：每次上报写一行（流式期间计数条数据源追踪）。
         {
@@ -1763,6 +1830,7 @@ pub async fn stream_chat_completion(
             guard.prefill_tok_s,
             guard.tok_s,
             progress,
+            guard.reused > 0,
             &mut on_usage_progress,
         );
     }
@@ -1946,7 +2014,7 @@ pub async fn stream_chat_completion(
                         guard.phase.clone(),
                     )
                 };
-                let (prompt, cached, output_tokens, prefill_tok_s, tok_s, prefill_progress) = if live.0 > 0 {
+                let (prompt, cached, output_tokens, prefill_tok_s, tok_s, prefill_progress, live_cached) = if live.0 > 0 {
                     let progress = if live.4 > 0 && live.0 > 0 { (live.4 * 100 / live.0).min(100) } else { 0 };
                     let cached = if live.5 > 0 { live.5 } else {
                         server_baseline.map(|(_, _, reused)| reused).unwrap_or(0)
@@ -1954,7 +2022,7 @@ pub async fn stream_chat_completion(
                     // reading 阶段（prefill）输出 0；decoding 阶段实时输出。
                     let reading = live.6.contains("reading") || live.6.contains("prefill");
                     let output = if reading { 0 } else { live.1 };
-                    (live.0, cached, output, live.3, live.2, progress)
+                    (live.0, cached, output, live.3, live.2, progress, live.5 > 0)
                 } else if let Some(usage) = latest_server_usage.as_ref() {
                     // 流尾实测到达：prompt/cached 用实测，prefill/decode 速率读 live_slot
                     // 兜底（常驻，不塞 0）。
@@ -1978,6 +2046,7 @@ pub async fn stream_chat_completion(
                         prefill_s,
                         decode_s,
                         0,
+                        false,
                     )
                 } else {
                     // live 还没填（live 线程 250ms 一帧）：读 live_slot 当前值兜底，
@@ -1999,9 +2068,10 @@ pub async fn stream_chat_completion(
                         } else {
                             0
                         },
+                        guard.reused > 0,
                     )
                 };
-                emit_progress(output_tokens, prompt, cached, prefill_tok_s, tok_s, prefill_progress, &mut on_usage_progress);
+                emit_progress(output_tokens, prompt, cached, prefill_tok_s, tok_s, prefill_progress, live_cached, &mut on_usage_progress);
                 // 压缩中断判定与环同源：用刚上报给环的同一分子（prompt + output_tokens），
                 // 而不是 live.0 + live.1。环在 reading 阶段把输出记 0，若这里仍加 live.1，
                 // 就会出现「环显示 79% 却触发压缩」的口径错位。同一个值、同一个 85% 判断。
@@ -2076,6 +2146,7 @@ pub async fn stream_chat_completion(
                             live.3,
                             live.2,
                             progress,
+                            live.5 > 0,
                             &mut on_usage_progress,
                         );
                         // 压缩中断判定与环同源：用刚上报给环的同一分子（live.0 + output），
@@ -2456,4 +2527,98 @@ pub fn context_message_to_llm(message: &Value) -> Value {
         return json!({ "role": role, "content": Value::Array(parts) });
     }
     json!({ "role": role, "content": content })
+}
+#[cfg(test)]
+mod round_usage_tests {
+    use super::*;
+
+    // 事故复现（2026-12-27 任务 a53b096b）：第 1 轮流尾终值帧不带缓存字段
+    // （Basalt timings 帧无 cache_n），轮内 live 轮询帧明明带着 cached=92,234，
+    // 旧实现把任务级 ΣC 加成 0，第二轮计数条把缓存命中显示成了单次值。
+    #[test]
+    fn missing_cached_field_on_final_frame_does_not_zero_round_sum() {
+        let mut tracker = ContextTracker::new();
+        let model = json!({});
+
+        // 第 1 轮：live 轮询帧带 cached+来源标记，流尾终值帧缺 cached 字段。
+        tracker.reset_round();
+        tracker.on_usage_progress(
+            json!({"promptTokens": 92865, "cachedPromptTokens": 92234, "completionTokens": 982,
+                   "totalTokens": 93847, "estimated": false, "_live_cached": true}),
+        );
+        tracker.finish_round(
+            &model,
+            Some(&json!({"promptTokens": 92865, "completionTokens": 1023,
+                         "totalTokens": 93888, "estimated": false})),
+        );
+
+        // 第 2 轮：展示必须是任务级 Σ。
+        tracker.reset_round();
+        tracker.on_usage_progress(
+            json!({"promptTokens": 93947, "cachedPromptTokens": 93887, "completionTokens": 198,
+                   "totalTokens": 94145, "estimated": false}),
+        );
+        let visible = tracker.visible_usage();
+        assert_eq!(visible["promptTokens"], json!(92865 + 93947));
+        assert_eq!(visible["cachedPromptTokens"], json!(92234 + 93887));
+        assert_eq!(visible["completionTokens"], json!(1023 + 198));
+    }
+
+    // 流尾终值帧显式上报 cachedPromptTokens=0，但轮内 live 轮询实测到 92,234 命中
+    // （2026-12-27 第二轮事故：94,101 请求 live 帧 cached=93,887、终值帧记 0）——
+    // 累加取 max，不能听终值帧的 0。
+    #[test]
+    fn final_zero_is_overridden_by_live_seen() {
+        let mut tracker = ContextTracker::new();
+        let model = json!({});
+
+        tracker.reset_round();
+        tracker.on_usage_progress(
+            json!({"promptTokens": 92865, "cachedPromptTokens": 92234, "completionTokens": 10,
+                   "totalTokens": 92875, "estimated": false, "_live_cached": true}),
+        );
+        tracker.finish_round(
+            &model,
+            Some(&json!({"promptTokens": 92865, "cachedPromptTokens": 0, "completionTokens": 500,
+                         "totalTokens": 93365, "estimated": false})),
+        );
+
+        tracker.reset_round();
+        tracker.on_usage_progress(
+            json!({"promptTokens": 93947, "cachedPromptTokens": 93887, "completionTokens": 10,
+                   "totalTokens": 93957, "estimated": false}),
+        );
+        let visible = tracker.visible_usage();
+        assert_eq!(visible["promptTokens"], json!(92865 + 93947));
+        assert_eq!(visible["cachedPromptTokens"], json!(92234 + 93887));
+    }
+
+    // 真·冷缓存（服务端重启后第一轮）：轮内只有上一轮基线兜底帧（无来源标记，
+    // 带旧 reused 92,234），live reused=0，终值帧显式 0 → 累加必须是 0，
+    // 不能被基线帧的旧 reused 虚增。
+    #[test]
+    fn cold_round_accumulates_zero_not_stale_baseline() {
+        let mut tracker = ContextTracker::new();
+        let model = json!({});
+
+        tracker.reset_round();
+        tracker.on_usage_progress(
+            json!({"promptTokens": 92865, "cachedPromptTokens": 92234, "completionTokens": 0,
+                   "totalTokens": 92865, "estimated": false}),
+        );
+        tracker.finish_round(
+            &model,
+            Some(&json!({"promptTokens": 92865, "cachedPromptTokens": 0, "completionTokens": 500,
+                         "totalTokens": 93365, "estimated": false})),
+        );
+
+        tracker.reset_round();
+        tracker.on_usage_progress(
+            json!({"promptTokens": 93947, "cachedPromptTokens": 93887, "completionTokens": 10,
+                   "totalTokens": 93957, "estimated": false}),
+        );
+        let visible = tracker.visible_usage();
+        // 第 1 轮真冷：ΣC 只含第 2 轮。
+        assert_eq!(visible["cachedPromptTokens"], json!(93887));
+    }
 }
