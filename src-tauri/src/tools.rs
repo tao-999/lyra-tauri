@@ -2198,8 +2198,6 @@ pub async fn execute_tool_with_sources(
     root: &str,
     name: &str,
     args: &Value,
-    minimum_read_lines: usize,
-    grep_context_lines: usize,
     allowed_hosts: &[String],
     history_archive: &[Value],
 ) -> Result<String, String> {
@@ -2228,10 +2226,12 @@ pub async fn execute_tool_with_sources(
         }
     }
     match name {
-        "read_file" => tool_read_file(root, &args, minimum_read_lines),
+        // read_file/grep 已不在任何档位工具面（terminal-only 定案），分支保留
+        // 兼容旧会话重放；常量即原设置缺省值（0 = 不扩展、1 行上下文）。
+        "read_file" => tool_read_file(root, &args, 0),
         "list_directory" => tool_list_directory(root, &args),
         "find_path" => tool_find_path(root, &args),
-        "grep" => tool_grep(root, &args, grep_context_lines).await,
+        "grep" => tool_grep(root, &args, 1).await,
         "terminal" => tool_terminal(root, &args).await,
         "search_web" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
@@ -2369,34 +2369,18 @@ fn legacy_write_tool_call(root: &str, name: &str, args: &Value) -> Result<(&'sta
     }
 }
 
-/// 按权限模式裁剪工具名清单（2026-12-27 两档定案：smart/root；手动档移除——
-/// 用户「太麻烦了，基本没鸟用」。CWD 不参与权限逻辑，只作信息与相对路径默认 base）。
-///
-/// - smart：完整工具面，审批由模型自己用 confirm_with_user 判断（agent.rs 消费）。
-/// - root：只传 terminal 与非文件工具——读、写、检索全部由模型自己用
-///   terminal 做（cat/type/rg/dir/重定向），专职文件工具没必要，顺带消灭
-///   grep 锁工作区根的跨项目盲区。
-/// - find_path/list_directory 全档移除（2026-12-27）：各档都有 terminal，
-///   探索用 dir/where/rg --files。
-/// - 未知/旧值落 `_` 分支 = 完整工具面（保守：审批侧按写类必审批兜底）。
-/// - generate_image/update_tasks 由调用方恒追加，MCP 工具另行追加。
-pub fn tools_for_permission(mode: &str) -> Vec<&'static str> {
-    match mode {
-        "root" => vec!["terminal", "search_web", "fetch", "diagnostics"],
-        _ => vec![
-            "read_file",
-            "grep",
-            "search_web",
-            "fetch",
-            "diagnostics",
-            "write_file",
-            "edit_file",
-            "terminal",
-        ],
-    }
+/// 按权限模式裁剪工具名清单（2026-12-27 定案：smart 与 root 共用同一工具面——
+/// terminal-only；read/grep/write/edit/find/list 等自定义文件工具两档都不传给
+/// AI，读、写、检索全部由模型用 terminal 完成（cat/type/rg/dir/重定向），
+/// 顺带消灭 grep 锁工作区根的跨项目盲区——用户「不需要保留grep那些自定义
+/// 的工具了」）。两档唯一差别是审批策略（agent.rs 消费）：smart = 模型自己
+/// 用 confirm_with_user 判断；root = 免审批。未知/旧值落同一面。
+/// generate_image/update_tasks 由调用方恒追加，MCP 工具另行追加。
+pub fn tools_for_permission(_mode: &str) -> Vec<&'static str> {
+    vec!["terminal", "search_web", "fetch", "diagnostics"]
 }
 
-/// 写类工具（manual 模式下需要审批）。
+/// 写类工具（审批侧兜底判定：未知/旧值落写类必审批；terminal 属写类）。
 pub fn is_write_tool(name: &str) -> bool {
     matches!(name, "write_file" | "edit_file" | "terminal")
 }
@@ -2406,34 +2390,12 @@ mod permission_tier_tests {
     use super::tools_for_permission;
 
     #[test]
-    fn root_tier_is_terminal_and_network_only() {
-        // 2026-12-27 用户拍板：Root 档只传 terminal 与非文件工具——读、写、
-        // 检索全由模型用 terminal 做（cat/rg/dir/重定向），专职文件工具不传。
-        let root_tools = tools_for_permission("root");
-        for absent in ["read_file", "grep", "write_file", "edit_file", "find_path", "list_directory"] {
-            assert!(!root_tools.contains(&absent), "Root 档不应含 {absent}");
-        }
-        assert!(root_tools.contains(&"terminal"), "Root 档应保留 terminal");
-        assert!(root_tools.contains(&"search_web"), "Root 档应保留联网检索");
-        assert!(root_tools.contains(&"diagnostics"), "Root 档应保留 diagnostics");
-    }
-
-    #[test]
-    fn smart_tier_carries_full_surface_and_legacy_falls_back_to_it() {
-        // 两档定案（2026-12-27）：smart 携带完整工具面；find_path/list_directory
-        // 全档移除（各档都有 terminal）。未知/旧值落 `_` 分支 = 完整工具面
-        // （保守兜底，审批侧落写类必审批）。
-        let expected: Vec<&str> = vec![
-            "read_file",
-            "grep",
-            "search_web",
-            "fetch",
-            "diagnostics",
-            "write_file",
-            "edit_file",
-            "terminal",
-        ];
+    fn both_tiers_are_terminal_only() {
+        // 2026-12-27 定案：smart 与 root 共用同一工具面——terminal-only，
+        // 自定义文件工具两档都不传；两档唯一差别是审批策略。
+        let expected: Vec<&str> = vec!["terminal", "search_web", "fetch", "diagnostics"];
         assert_eq!(tools_for_permission("smart"), expected);
-        assert_eq!(tools_for_permission("manual"), expected); // 旧值落完整面
+        assert_eq!(tools_for_permission("root"), expected);
+        assert_eq!(tools_for_permission("manual"), expected); // 旧值落同一面
     }
 }

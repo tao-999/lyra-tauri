@@ -1940,8 +1940,6 @@ export function ChatPanel(): React.JSX.Element {
   const modelThinkingModes = useAppStore((state) => state.modelThinkingModes)
   const globalInstructions = useAppStore((state) => state.globalInstructions)
   const messagePrefix = useAppStore((state) => state.messagePrefix)
-  const readMinimumLines = useAppStore((state) => state.readMinimumLines)
-  const grepContextLines = useAppStore((state) => state.grepContextLines)
   const modelParams = useAppStore((state) => state.modelParams)
   const skills = useAppStore((state) => state.skills)
   const agentPermissionMode = useAppStore((state) => state.agentPermissionMode)
@@ -2830,8 +2828,6 @@ export function ChatPanel(): React.JSX.Element {
         attachments: requestAttachments,
         permissionMode: agentPermissionMode,
         historyEnabled,
-        readMinimumLines,
-        grepContextLines,
         contextMessages: contextHistory.recent,
         historyArchive: contextHistory.archive,
         imageTool: imageToolConfig,
@@ -3703,7 +3699,7 @@ export function ChatPanel(): React.JSX.Element {
         <div className="composer-footer-controls">
           <div
             className={`permission-picker${agentPermissionMode === 'root' ? ' root' : ' smart'}`}
-            title="控制 Agent 可执行的操作：智能 = AI 自己判断哪些需要审批；Root = 全部直接执行，文件读写与检索全走 terminal"
+            title="控制 Agent 可执行的操作：智能 = AI 自己判断哪些操作需要审批；Root = 全部直接执行。两档的文件读写与检索都全走 terminal"
           >
             {agentPermissionMode === 'root' ? (
               <ShieldAlert size={13} />

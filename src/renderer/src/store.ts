@@ -239,8 +239,6 @@ type AppStore = {
   modelThinkingModes: Record<string, ThinkingMode>
   globalInstructions: string
   messagePrefix: string
-  readMinimumLines: number
-  grepContextLines: number
   modelParams: ModelSamplingParams
   skills: SkillDefinition[]
   agentPermissionMode: AgentPermissionMode
@@ -285,8 +283,6 @@ type AppStore = {
   deleteCustomModel: (connectionId: string) => void
   setGlobalInstructions: (value: string) => void
   setMessagePrefix: (value: string) => void
-  setReadMinimumLines: (value: number) => void
-  setGrepContextLines: (value: number) => void
   setModelParams: (params: ModelSamplingParams) => void
   setSkills: (skills: SkillDefinition[]) => void
   setAgentPermissionMode: (mode: AgentPermissionMode) => void
@@ -368,8 +364,6 @@ const projectPersistedState = createReferenceMemoizedProjection(
     state.modelThinkingModes,
     state.globalInstructions,
     state.messagePrefix,
-    state.readMinimumLines,
-    state.grepContextLines,
     state.modelParams,
     state.skills,
     state.agentPermissionMode,
@@ -403,8 +397,6 @@ const projectPersistedState = createReferenceMemoizedProjection(
     modelThinkingModes: state.modelThinkingModes,
     globalInstructions: state.globalInstructions,
     messagePrefix: state.messagePrefix,
-    readMinimumLines: state.readMinimumLines,
-    grepContextLines: state.grepContextLines,
     modelParams: state.modelParams,
     skills: state.skills,
     agentPermissionMode: state.agentPermissionMode,
@@ -619,8 +611,6 @@ export const useAppStore = create<AppStore>()(
       modelThinkingModes: {},
       globalInstructions: '',
       messagePrefix: '',
-      readMinimumLines: 0,
-      grepContextLines: 1,
       modelParams: defaultModelParams,
       skills: [],
       agentPermissionMode: 'smart',
@@ -944,8 +934,6 @@ export const useAppStore = create<AppStore>()(
         })),
       setGlobalInstructions: (globalInstructions) => set({ globalInstructions }),
       setMessagePrefix: (messagePrefix) => set({ messagePrefix }),
-      setReadMinimumLines: (readMinimumLines) => set({ readMinimumLines }),
-      setGrepContextLines: (grepContextLines) => set({ grepContextLines }),
       setModelParams: (modelParams) => set({ modelParams }),
       setSkills: (skills) => set({ skills }),
       setAgentPermissionMode: (agentPermissionMode) => set({ agentPermissionMode }),
@@ -1170,8 +1158,6 @@ export const useAppStore = create<AppStore>()(
         if (!state.editorTheme) state.editorTheme = 'one-dark-pro'
         if (typeof state.editorLineHeight !== 'number') state.editorLineHeight = 24
         if (typeof state.confirmCreateDelete !== 'boolean') state.confirmCreateDelete = true
-        if (typeof state.readMinimumLines !== 'number') state.readMinimumLines = 0
-        if (typeof state.grepContextLines !== 'number') state.grepContextLines = 1
         if (!state.customModels) state.customModels = []
         // 旧 Ollama 自定义连接已不可用，直接剔除。
         state.customModels = state.customModels.filter((item) => item.provider === 'openai')

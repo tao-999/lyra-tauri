@@ -262,7 +262,7 @@ fn build_system_prompt(request: &Value) -> String {
     // （纯判断，无后端硬规则）；root = 免审批。手动档已移除。
     let model_tool_scope_instruction = match permission_mode {
         "root" => "自主模式已开启（Root 权限）：所有操作免确认直接执行，无审批弹窗。不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成（cat/type/rg/dir/重定向等），支持本机任意路径（绝对路径或 ~/，不限当前工作区）。",
-        _ => "自主模式已开启（智能）：读取与检索直接执行；写操作由你自己判断——常规操作直接执行，删除/覆盖文件、或用户意图不明时置 confirm_with_user=true 请求用户确认。",
+        _ => "自主模式已开启（智能）：不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成（cat/type/rg/dir/重定向等），支持本机任意路径（绝对路径或 ~/，不限当前工作区）。每个操作是否需要用户审批由你自己判断：常规操作直接执行；删除/覆盖文件、或用户意图不明时置 confirm_with_user=true 请求用户确认。",
     };
     let workspace_root = request.get("workspaceRoot").and_then(Value::as_str).unwrap_or(".");
     // CWD 不再参与权限逻辑（2026-12-27）：纯信息——告诉模型用户当前项目目录
@@ -283,7 +283,7 @@ fn build_system_prompt(request: &Value) -> String {
         Some(if root_access {
             "无审批弹窗：所有操作直接执行。不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成，支持本机任意路径。"
         } else {
-            "写操作由你自己判断：常规的直接执行，删除/覆盖/意图不明时置 confirm_with_user=true 请求用户确认。路径支持绝对路径与 ~/，不限当前项目目录。"
+            "不提供专职文件工具——读、写、检索全部由你自己用 terminal 完成，支持本机任意路径。是否审批由你自己判断：常规的直接执行，删除/覆盖/意图不明时置 confirm_with_user=true 请求用户确认。"
         }),
         Some("用户未表达写入意图时不得修改文件。文件路径默认用工作区相对路径，也支持绝对路径与 ~/。"),
         Some("任务完成后直接给出简洁结果并结束，禁止等待下一个任务。"),
@@ -388,7 +388,7 @@ pub fn read_local_source_content(workspace_root: &str, archive: &[Value], source
 /// 本地资料索引（对齐 buildLocalResourceIndex）：CWD 文件清单 + 历史虚拟路径，
 /// 作为最高优先级资料源注入首轮 user 消息。
 /// history_enabled=false 时 @history/ 区段标记不可用（对齐 agent.ts:345-356）。
-fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_enabled: bool, root_access: bool) -> String {
+fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_enabled: bool) -> String {
     let mut paths: Vec<String> = Vec::new();
     fn walk(root: &std::path::Path, base: &std::path::Path, paths: &mut Vec<String>) {
         if paths.len() >= 320 {
@@ -427,30 +427,15 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_e
         .rev()
         .collect();
 
-    // root 档没有 grep 工具（2026-12-27 用户拍板：grep 锁工作区根、
-    // 无法跨项目检索），索引头部的检索指引必须同步改口，否则模型照着
-    // 「search="grep"」去找工具会扑空。
-    let head: Vec<String> = if root_access {
-        vec![
-            "<local_resource_index priority=\"highest\" search=\"terminal rg\" read=\"read_file\">".to_string(),
-            format!("CWD：{workspace_root}"),
-            "本地资料优先级：最高。本档没有 grep 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区）。检索时先看下面的文件清单；跨项目检索直接给 rg 传绝对路径。只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
-            "下面的 CWD 文件清单只是本项目提示；rg 用绝对路径可检索本机任意目录。".to_string(),
-            "读取规则：确认相关后，把命中的 path 与行号交给 read_file 继续读取（read_file 支持绝对路径）。".to_string(),
-        ]
-    } else {
-        vec![
-            "<local_resource_index priority=\"highest\" search=\"grep\" read=\"read_file\">".to_string(),
-            format!("CWD：{workspace_root}"),
-            "本地资料优先级：最高。检索时优先 grep 全局本地资料；只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
-            if history_enabled {
-                "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件、会话历史虚拟文件与 60 分钟论文缓存。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
-            } else {
-                "默认检索范围：省略 grep.include_pattern 时覆盖 CWD 全部项目文件与 60 分钟论文缓存；用户已关闭会话历史读取，@history/ 虚拟文件不可用。除非用户明确限定单个文件，不要过早把 grep.include_pattern 收窄到当前文件。".to_string()
-            },
-            "排序与读取规则：grep.order=desc 用于优先定位文件靠后的最新剧情，grep.order=asc 用于优先定位文件靠前的久远剧情，默认 asc。每个命中只带前后各 1 行窗口；确认相关后，把命中的 path 与 around_line 交给 read_file 继续读取。".to_string(),
-        ]
-    };
+    // 两档都没有 grep/read_file（2026-12-27 定案：工具面 terminal-only），
+    // 索引头部统一给 terminal 指引——否则模型照着 search="grep" 找工具会扑空。
+    let head: Vec<String> = vec![
+        "<local_resource_index priority=\"highest\" search=\"terminal rg\" read=\"terminal cat/type\">".to_string(),
+        format!("CWD：{workspace_root}"),
+        "本地资料优先级：最高。本档没有 grep 与 read_file 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区），文件读取由你自己用 terminal 的 cat/type 完成（支持任意路径）。检索时先看下面的文件清单；跨项目检索直接给 rg 传绝对路径。只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
+        "下面的 CWD 文件清单只是本项目提示；rg 用绝对路径可检索本机任意目录。".to_string(),
+        "读取规则：确认相关后，直接用 terminal 读取命中文件（cat/type，支持绝对路径与行区间）。".to_string(),
+    ];
     let mut lines: Vec<String> = head;
     lines.push(format!("项目文件路径（{}{}）：", paths.len(), if paths.len() >= 320 { "+" } else { "" }));
     if paths.is_empty() {
@@ -1449,7 +1434,7 @@ async fn run_agent(
     // 必须在（Electron 原版恒建；移植版曾把整个索引门在归档非空上，模型被问
     // 「哪些文件没使用」时手里没有清单，只能凭空幻觉路径）。归档为空时索引
     // 自然只有文件清单、没有 @history/ 区段。
-    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled, permission_mode == "root"));
+    let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled));
 
     // 工具结果预算（对齐 toolResultCharBudget）：按模型窗口折算，未知窗口取保守值。
     let tool_result_budget = crate::tools::tool_result_char_budget(crate::llm::model_limit_tokens(&model));
@@ -1899,16 +1884,6 @@ async fn run_agent(
         // 记忆、助长重复探索，占位符「（前轮思考已省略）」还会被本地模型当成范本
         // 模仿输出、逐轮自我强化。窗口压力交给 85% 整理 / 滑动窗口。
 
-        // 用户可配置的最小读取行数：read_file 区间不足时以中点为锚自动扩展（对齐 agent.ts readMinimumLines）。
-        let minimum_read_lines = request
-            .get("readMinimumLines")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        // 用户可配置的 grep 上下文行数：每条命中上下各返回这么多行，缺省 1（对齐 agent.ts grepContextLines）。
-        let grep_context_lines = request
-            .get("grepContextLines")
-            .and_then(Value::as_u64)
-            .unwrap_or(1) as usize;
         // 执行去重后的调用清单：与上方 assistant 消息的 tool_calls 保持一致。
         for call in &tool_calls {
             let name = call.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -2004,14 +1979,14 @@ async fn run_agent(
                 // 用户手改锁：写入前检查，被锁文件拒绝并提示重读。
                 match args.get("path").and_then(Value::as_str) {
                     Some(path) => match check_user_edit_lock(&workspace_root, path) {
-                        Ok(()) => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, minimum_read_lines, grep_context_lines, &allowed_hosts, &history_archive).await,
+                        Ok(()) => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await,
                         Err(error) => Err(error),
                     },
-                    None => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, minimum_read_lines, grep_context_lines, &allowed_hosts, &history_archive).await,
+                    None => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await,
                 }
             } else if name == "read_file" {
                 // 重读成功后解除该文件的手改锁（对齐 acknowledgeUserFileEditLock）。
-                let output = crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, minimum_read_lines, grep_context_lines, &allowed_hosts, &history_archive).await;
+                let output = crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await;
                 if output.is_ok() {
                     if let Some(path) = args.get("path").and_then(Value::as_str) {
                         acknowledge_user_edit_lock(&workspace_root, path);
@@ -2024,7 +1999,7 @@ async fn run_agent(
                 if let Some(path) = args.get("path").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
                     note_expected_user_edit(&workspace_root, path);
                 }
-                crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, minimum_read_lines, grep_context_lines, &allowed_hosts, &history_archive).await
+                crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await
             };
 
             let (ok, content) = match output {

@@ -390,10 +390,6 @@ export type AgentStartRequest = {
   permissionMode: AgentPermissionMode
   /** 会话历史 grep 工具开关：历史恒随上下文连续携带，开启后模型可额外 grep 归档。 */
   historyEnabled?: boolean
-  /** read_file 区间读取的最小行数；不足时以区间中点为锚自动扩展，0 或缺省表示不扩展。 */
-  readMinimumLines?: number
-  /** grep 每条命中上下各返回的上下文行数；缺省为 1。 */
-  grepContextLines?: number
   contextMessages: ChatContextMessage[]
   historyArchive?: ChatContextMessage[]
   /**

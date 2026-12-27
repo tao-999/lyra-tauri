@@ -559,48 +559,6 @@ function TokenModelChartModal({
   )
 }
 
-/**
- * 带本地草稿态的数字设置输入框：编辑期间保留原始文本（允许清空/中间态），
- * 只有解析出合法数字才写回 store，失焦后重新与 store 对齐。
- */
-function SettingsNumberField({
-  label,
-  value,
-  min,
-  step,
-  placeholder,
-  onChange
-}: {
-  label: string
-  value: number
-  min: number
-  step: number
-  placeholder: string
-  onChange: (value: number) => void
-}): React.JSX.Element {
-  const [draft, setDraft] = useState<string | null>(null)
-  return (
-    <label className="field-label">
-      {label}
-      <input
-        type="number"
-        min={min}
-        step={step}
-        value={draft ?? String(value)}
-        placeholder={placeholder}
-        onChange={(event) => {
-          const raw = event.target.value
-          setDraft(raw)
-          const parsed = Number(raw)
-          if (raw.trim() !== '' && Number.isFinite(parsed))
-            onChange(Math.max(min, Math.trunc(parsed)))
-        }}
-        onBlur={() => setDraft(null)}
-      />
-    </label>
-  )
-}
-
 export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.Element {
   const model = useAppStore((state) => state.model)
   const setModel = useAppStore((state) => state.setModel)
@@ -611,10 +569,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
   const setGlobalInstructions = useAppStore((state) => state.setGlobalInstructions)
   const messagePrefix = useAppStore((state) => state.messagePrefix)
   const setMessagePrefix = useAppStore((state) => state.setMessagePrefix)
-  const readMinimumLines = useAppStore((state) => state.readMinimumLines)
-  const setReadMinimumLines = useAppStore((state) => state.setReadMinimumLines)
-  const grepContextLines = useAppStore((state) => state.grepContextLines)
-  const setGrepContextLines = useAppStore((state) => state.setGrepContextLines)
   const modelParams = useAppStore((state) => state.modelParams)
   const setModelParams = useAppStore((state) => state.setModelParams)
   const skills = useAppStore((state) => state.skills)
@@ -1181,32 +1135,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               placeholder="例如：必须遵守项目规范"
             />
           </label>
-        </div>
-
-        <div className="settings-group">
-          <div className="settings-title-row">
-            <div>
-              <h3>读取与检索</h3>
-            </div>
-          </div>
-          <div className="settings-field-row">
-            <SettingsNumberField
-              label="最小读取行数（例如 1000，0 = 不扩展）"
-              value={readMinimumLines}
-              min={0}
-              step={100}
-              placeholder="例如：1000"
-              onChange={setReadMinimumLines}
-            />
-            <SettingsNumberField
-              label="grep 上下文行数（每条命中上下各 N 行，默认 1）"
-              value={grepContextLines}
-              min={0}
-              step={5}
-              placeholder="例如：10"
-              onChange={setGrepContextLines}
-            />
-          </div>
         </div>
 
         <div className="settings-group">
