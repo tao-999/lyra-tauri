@@ -268,6 +268,8 @@ function TokenModelChartModal({
         calls: number
         timedCompletionTokens: number
         generationDurationMs: number
+        speedTimeMs: number
+        speedTokens: number
         records: TokenUsageRecord[]
       }
     >()
@@ -287,6 +289,8 @@ function TokenModelChartModal({
           calls: 0,
           timedCompletionTokens: 0,
           generationDurationMs: 0,
+          speedTimeMs: 0,
+          speedTokens: 0,
           records: []
         }
         current.promptTokens += record.promptTokens
@@ -298,6 +302,10 @@ function TokenModelChartModal({
         if ((record.generationDurationMs ?? 0) > 0) {
           current.timedCompletionTokens += record.completionTokens
           current.generationDurationMs += record.generationDurationMs ?? 0
+        }
+        if ((record.tokensPerSecond ?? 0) > 0) {
+          current.speedTimeMs += (record.completionTokens / (record.tokensPerSecond ?? 1)) * 1000
+          current.speedTokens += record.completionTokens
         }
         groups.set(key, current)
       })
@@ -510,8 +518,8 @@ function TokenModelChartModal({
                 const inputWidth = (item.promptTokens / summary.maxTokens) * 100
                 const outputWidth = (item.completionTokens / summary.maxTokens) * 100
                 const speed =
-                  item.generationDurationMs > 0
-                    ? item.timedCompletionTokens / (item.generationDurationMs / 1000)
+                  item.speedTokens > 0
+                    ? item.speedTokens / (item.speedTimeMs / 1000)
                     : 0
                 return (
                   <article className="token-model-row" key={`${item.provider}:${item.model}`}>
@@ -535,7 +543,7 @@ function TokenModelChartModal({
                       {speed > 0 ? (
                         <span>{speed.toFixed(2)} Tok/s</span>
                       ) : (
-                        <span title="历史记录未保存模型纯生成时长">速度暂无</span>
+                        <span title="历史记录未保存实测解码速度">速度暂无</span>
                       )}
                       <button
                         className="token-model-drilldown"

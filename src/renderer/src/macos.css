@@ -784,20 +784,20 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
 }
 
 /* App-wide icon buttons: no background, no border (activity bar, toolbars, floating scroll & diff-nav icons). */
-.activity-button
-.activity-button:hover
+.activity-button,
+.activity-button:hover,
 .activity-button.active {
   background: transparent;
   box-shadow: none;
 }
-.toolbar-button
-.toolbar-button:hover
+.toolbar-button,
+.toolbar-button:hover,
 .toolbar-button.active {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
-.scroll-to-bottom-button
+.scroll-to-bottom-button,
 .scroll-to-bottom-button:hover {
   background: transparent;
   border-color: transparent;
@@ -805,6 +805,12 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
 }
 .editor-diff-nav-button {
   background: transparent;
+}
+/* Workspace title icon: flat, no background or border. */
+.workspace-title-icon {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* ===== USER MANDATE: every button flat - no background, no border, no shadow. ===== */
