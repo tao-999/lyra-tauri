@@ -771,3 +771,100 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   border-color: rgba(255,255,255,.2) !important;
   box-shadow: 0 5px 14px rgba(0,0,0,.34) !important;
 }
+
+/* All icon buttons: no background, no border (overrides the grouped #202020 fill above). */
+.icon-button {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.icon-button:hover {
+  background: transparent;
+  color: var(--text);
+}
+
+/* App-wide icon buttons: no background, no border (activity bar, toolbars, floating scroll & diff-nav icons). */
+.activity-button
+.activity-button:hover
+.activity-button.active {
+  background: transparent;
+  box-shadow: none;
+}
+.toolbar-button
+.toolbar-button:hover
+.toolbar-button.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.scroll-to-bottom-button
+.scroll-to-bottom-button:hover {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.editor-diff-nav-button {
+  background: transparent;
+}
+
+/* ===== USER MANDATE: every button flat - no background, no border, no shadow. ===== */
+/* Pure icon buttons: send / stop / close icons. */
+.send-button,
+.send-button:hover,
+.send-button.stop,
+.send-button.guide,
+.about-close,
+.about-close:hover,
+.tab-close,
+.tab-close:hover {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+/* Filled action buttons become flat text/icon buttons. */
+.primary-button,
+.primary-button:hover,
+.primary-small,
+.primary-small:hover,
+.primary-small.subtle-small,
+.primary,
+.secondary-button,
+.secondary-button:hover,
+.ghost-button,
+.ghost-button:hover {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+/* Form trigger and notice banner. */
+.mac-date-trigger,
+.mac-date-trigger:hover,
+.composer-notice {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+/* Foreground colors so icons/text stay visible once the fills are gone. */
+.send-button,
+.send-button.guide {
+  color: var(--accent) !important;
+}
+.send-button.stop {
+  color: var(--red) !important;
+}
+.primary-button {
+  color: var(--accent) !important;
+}
+.primary-small,
+.primary-small.subtle-small,
+.primary {
+  color: var(--text) !important;
+}
+
+/* Empty-state open-project box: flat as well, no exceptions. */
+.project-open-empty,
+.project-open-empty:hover {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}

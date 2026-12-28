@@ -406,6 +406,7 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
         </div>
       )}
 
+      <div className="mcp-server-grid">
       {configs.map((config) => {
         const status = snapshot?.statuses[config.id]
         const serverTools = toolsByServer.get(config.id) ?? []
@@ -435,7 +436,15 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
                   <small>{summary || config.transport}</small>
                 </div>
               </button>
-              <div style={{ display: 'flex', gap: 4 }}>
+            </div>
+            <div className="server-summary">
+              <span style={{ color: statusColor(status) }}>
+                ● {statusLabel(status, serverTools.length)}
+              </span>
+              <span>{config.transport}</span>
+              {!config.enabled && <span>已停用</span>}
+              {config.autoConnect && config.enabled && <span>自动连接</span>}
+              <div className="server-actions">
                 <button
                   className="icon-button"
                   title={status?.state === 'connected' ? '断开' : '连接'}
@@ -473,14 +482,6 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
                   <Trash2 size={13} />
                 </button>
               </div>
-            </div>
-            <div className="server-summary">
-              <span style={{ color: statusColor(status) }}>
-                ● {statusLabel(status, serverTools.length)}
-              </span>
-              <span>{config.transport}</span>
-              {!config.enabled && <span>已停用</span>}
-              {config.autoConnect && config.enabled && <span>自动连接</span>}
             </div>
             {status?.error && (
               <div className="server-error" style={{ color: '#ef6a78' }}>
@@ -540,6 +541,7 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
           </div>
         )
       })}
+      </div>
     </>
   )
 
@@ -554,7 +556,7 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
             <p>通过 Model Context Protocol 接入外部工具服务；已连接服务的工具会自动注入 Agent 使用。</p>
           </div>
           <div className="header-actions">
-            <button className="icon-button prominent" onClick={openCreateForm} title="添加服务">
+            <button className="icon-button" onClick={openCreateForm} title="添加服务">
               <Plus size={15} />
             </button>
           </div>
@@ -572,7 +574,7 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
       >
         <h3 style={{ margin: 0, color: '#dce1e9', fontSize: 12 }}>MCP 服务</h3>
         <div style={{ display: 'flex', gap: 6 }}>
-          <button className="icon-button prominent" style={{ minHeight: 28 }} onClick={openCreateForm} title="添加服务">
+          <button className="icon-button" style={{ minHeight: 28 }} onClick={openCreateForm} title="添加服务">
             <Plus size={15} />
           </button>
           {onClose && (

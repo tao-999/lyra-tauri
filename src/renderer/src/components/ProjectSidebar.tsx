@@ -759,7 +759,7 @@ export function ProjectSidebar({
           >
             <RefreshCw size={14} className={loading ? 'spin' : ''} />
           </button>
-          <button className="icon-button prominent" onClick={() => void openWorkspace()} title="添加项目">
+          <button className="icon-button" onClick={() => void openWorkspace()} title="添加项目">
             <FolderPlus size={16} />
           </button>
         </div>

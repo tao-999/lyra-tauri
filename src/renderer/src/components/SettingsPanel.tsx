@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FileInput,
-  Image as ImageIcon,
   LoaderCircle,
   Pencil,
   Plus,
@@ -1147,7 +1146,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
                 <FileInput size={15} />
               </button>
               <button
-                className="icon-button prominent"
+                className="icon-button"
                 onClick={() =>
                   setEditingSkill({
                     id: uid(),
@@ -1244,18 +1243,18 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
 
         <div className="settings-group">
           <div className="settings-title-row">
-            <div>
+            <div className="settings-title-main">
               <h3>模型</h3>
+              {discovering && localModels.length === 0 && (
+                <div className="model-list-hint">
+                  <LoaderCircle size={13} className="spin" /> 正在自动扫描本地模型服务…
+                </div>
+              )}
             </div>
-            <button className="icon-button prominent" onClick={openNewModelDialog} title="新增模型">
+            <button className="icon-button" onClick={openNewModelDialog} title="新增模型">
               <Plus size={15} />
             </button>
           </div>
-          {discovering && localModels.length === 0 && (
-            <div className="model-list-hint">
-              <LoaderCircle size={13} className="spin" /> 正在自动扫描本地模型服务…
-            </div>
-          )}
           <div className="model-list">
             {modelRows.map((row) => (
               <article
@@ -1305,10 +1304,15 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
 
         <div className="settings-group">
           <div className="settings-title-row">
-            <div>
+            <div className="settings-title-main">
               <h3>
-                <ImageIcon size={15} className="accent-icon" /> 图片生成
+                图片生成
               </h3>
+              {comfyInspection && (
+                <div className="settings-autosave-status">
+                  <CheckCircle2 size={13} /> {comfyInspection.message}
+                </div>
+              )}
             </div>
             <button
               className="icon-button"
@@ -1323,6 +1327,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               )}
             </button>
           </div>
+          <div className="image-form-grid">
           <label className="field-label">
             ComfyUI 服务地址
             <input
@@ -1361,11 +1366,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
                   onChange={(value) => setSelectedComfyWorkflowId(value)}
                 />
               </label>
-              {comfyInspection && (
-                <div className="settings-autosave-status">
-                  <CheckCircle2 size={13} /> {comfyInspection.message}
-                </div>
-              )}
               <label className="field-label">
                 模型
                 <MacSelect
@@ -1389,6 +1389,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             </>
           )}
           {comfyNotice && <div className="settings-autosave-status">{comfyNotice}</div>}
+          </div>
         </div>
 
       </div>
