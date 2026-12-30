@@ -1,4 +1,4 @@
-import { exec } from 'node:child_process'
+import { exec, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -99,6 +99,22 @@ import { createLiveFilePatch } from './file-patch.ts'
 import { applyTextEdits, legacyWriteToolCall } from './text-edits'
 import { findWorkspacePaths } from './path-find'
 import { TerminalOutputDecoder } from './terminal-encoding'
+
+// Windows terminal 工具执行 shell：优先 pwsh 7，其次 Windows PowerShell，最后回退 cmd。
+// PowerShell 单引号字面量、百分号不展开、引号规则清晰，根治 cmd 的百分号吞并 / 引号截断 / 批处理参数误解析。
+let cachedWindowsShell: string | null | undefined
+function detectWindowsPowerShell(): string | null {
+  if (process.platform !== 'win32') return null
+  if (cachedWindowsShell !== undefined) return cachedWindowsShell
+  const available = (command: string): boolean =>
+    spawnSync('where.exe', [command], { windowsHide: true, stdio: 'ignore' }).status === 0
+  cachedWindowsShell = available('pwsh.exe')
+    ? 'pwsh.exe'
+    : available('powershell.exe')
+      ? 'powershell.exe'
+      : null
+  return cachedWindowsShell
+}
 
 type EventSender = (event: AgentEvent) => void
 
@@ -3312,7 +3328,7 @@ export async function runAgent(
       function: {
         name: 'terminal',
         description: compose(
-          'Runs one system command, useful for installing dependencies, building, testing, running project scripts or batch file work. command is required.',
+          'Runs one system command, useful for installing dependencies, building, testing, running project scripts or batch file work. On Windows the command is interpreted by PowerShell (single quotes are literal; use PowerShell syntax). command is required.',
           `Set the working directory with the cd parameter instead of writing cd inside command; it takes a${rootAccess ? ' workspace-relative or absolute local' : ' workspace-relative'} path and defaults to the workspace root.`,
           'Pass timeout_ms for commands that may run long.',
           'To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead, while the chat step still streams the full log.',
@@ -3347,10 +3363,16 @@ export async function runAgent(
         timeoutMs = Math.max(1000, Math.min(600000, Math.round(args.timeout_ms)))
       }
       if (!rootAccess) assertCommandWithinWorkspace(command)
-      // Windows 下强制 cmd.exe 切到 UTF-8 代码页：源头就说 UTF-8，中文输出
-      // 不再走 GBK 回退，逐行解码器一路绿灯。校验针对原始 command，前缀只加在执行层。
+      // Windows 下改用 PowerShell 执行（根治 cmd 的百分号吞并 / 引号截断 / 批处理参数误解析）；
+      // 前缀让 .NET 按 UTF-8 解码原生命令输出，中文不走 GBK 回退。缺 PowerShell 时回退 cmd + chcp。
+      // 校验针对原始 command，前缀只加在执行层。
+      const windowsShell = detectWindowsPowerShell()
       const execCommand =
-        process.platform === 'win32' ? `chcp 65001 >nul & ${command}` : command
+        windowsShell
+          ? `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; ${command}`
+          : process.platform === 'win32'
+            ? `chcp 65001 >nul & ${command}`
+            : command
       const headLines = typeof args.head_lines === 'number' ? Math.max(0, Math.min(100000, Math.round(args.head_lines))) : undefined
       const tailLines = typeof args.tail_lines === 'number' ? Math.max(0, Math.min(100000, Math.round(args.tail_lines))) : undefined
       const env = await commandEnvironment()
@@ -3389,7 +3411,8 @@ export async function runAgent(
           timeout: timeoutMs,
           maxBuffer: outputLimit,
           windowsHide: true,
-          env
+          env,
+          ...(windowsShell ? { shell: windowsShell } : {})
         })
         // 不设 setEncoding：保留原始字节交给逐行解码器。chcp 65001 之后 cmd 自身
         // 输出即 UTF-8，GB18030 回退只作 node 系工具偶发非 UTF-8 时的兜底。
