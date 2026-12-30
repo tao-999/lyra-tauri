@@ -1126,7 +1126,7 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        let mut builder = tokio::process::Command::new("powershell.exe");
+        let mut builder = tokio::process::Command::new("pwsh.exe");
         // CREATE_NO_WINDOW：不加时每次 AI 调 terminal 都会闪一下黑窗。
         crate::commands::no_console_window(&mut builder);
         builder

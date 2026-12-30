@@ -85,7 +85,7 @@ pub fn no_console_window(builder: &mut tokio::process::Command) {
 /// Windows 下用 PowerShell -Command 执行命令串（Lyra 不使用 cmd）。
 fn spawn_command(command: &str, cwd: &str) -> Result<tokio::process::Child, String> {
     #[cfg(windows)]
-    let mut builder = tokio::process::Command::new("powershell.exe");
+    let mut builder = tokio::process::Command::new("pwsh.exe");
     #[cfg(not(windows))]
     let mut builder = tokio::process::Command::new("sh");
     #[cfg(windows)]
@@ -259,11 +259,11 @@ pub async fn code_run(request: Value) -> Result<Value, String> {
         "python" | "py" => ("python", vec!["-"], ""),
         "node" | "javascript" | "js" => ("node", vec!["-"], ""),
         "powershell" | "ps1" => (
-            "powershell.exe",
+            "pwsh.exe",
             vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
             "",
         ),
-        "shell" | "cmd" | "bat" => ("powershell.exe", vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"], ""),
+        "shell" | "cmd" | "bat" => ("pwsh.exe", vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"], ""),
         "bash" | "sh" => ("bash", vec!["-s"], ""),
         other => {
             return Ok(json!({

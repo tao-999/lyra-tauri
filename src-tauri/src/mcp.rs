@@ -339,7 +339,7 @@ impl McpManager {
                     "-Command".to_string(),
                     command_line,
                 ];
-                match spawn_stdio_child("powershell.exe", &ps_args, &config.env) {
+                match spawn_stdio_child("pwsh.exe", &ps_args, &config.env) {
                     Ok(child) => child,
                     Err(second_error) => {
                         return Err(format!("{first_error}（PowerShell 回退也失败：{second_error}）"))
