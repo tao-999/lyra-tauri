@@ -502,7 +502,9 @@ export default function App(): React.JSX.Element {
       enqueueDiscreteEvent(queue, event)
       agentStreamQueues.set(event.requestId, queue)
 
-      if (event.type === 'done' || event.type === 'error' || event.type === 'approval') {
+      // context 事件同样立即刷新：上下文环必须随服务端实测用量实时更新，
+      // 否则后端已触发压缩而环仍停留在上一轮百分比。
+      if (event.type === 'done' || event.type === 'error' || event.type === 'approval' || event.type === 'context') {
         // 终态与审批属于控制事件，必须绕过滚动和输入节流。先提交当前请求
         // 已缓冲的正文/思考，再在同一轮更新中清除 pending，避免后端结束后
         // 输入框仍停留在红色“思考中”状态。
