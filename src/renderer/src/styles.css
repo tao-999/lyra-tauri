@@ -8751,6 +8751,11 @@ div.agent-command-terminal pre {
   cursor: default;
   opacity: 0.7;
 }
+.update-menu-progress-label {
+  margin: 8px 2px 4px;
+  font-size: 10px;
+  color: #838ea0;
+}
 .update-menu-progress {
   margin-top: 6px;
   height: 4px;

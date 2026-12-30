@@ -602,23 +602,33 @@ export default function App(): React.JSX.Element {
                       disabled={installing}
                       onClick={() => {
                         setInstalling(true)
+                        setUpdateProgress(0)
                         void window.localAgent.app
                           .installUpdate()
                           .then((ok) => {
-                            if (!ok) setInstalling(false)
+                            if (!ok) {
+                              setInstalling(false)
+                              setUpdateProgress(null)
+                            }
                           })
-                          .catch(() => setInstalling(false))
+                          .catch(() => {
+                            setInstalling(false)
+                            setUpdateProgress(null)
+                          })
                       }}
                     >
-                      {installing
-                        ? updateProgress !== null
-                          ? `下载中 ${updateProgress}%`
-                          : '准备中…'
-                        : '安装更新'}
+                      {installing ? "安装更新…" : "安装更新"}
                     </button>
-                    {installing && updateProgress !== null && (
-                      <div className="update-menu-progress">
-                        <div style={{ width: `${updateProgress}%` }} />
+                    {installing && (
+                      <div className="update-menu-progress-block">
+                        <div className="update-menu-progress-label">
+                          {updateProgress !== null && updateProgress > 0
+                            ? `下载中 ${updateProgress}%`
+                            : "准备中…"}
+                        </div>
+                        <div className="update-menu-progress">
+                          <div style={{ width: `${updateProgress ?? 0}%` }} />
+                        </div>
                       </div>
                     )}
                   </>

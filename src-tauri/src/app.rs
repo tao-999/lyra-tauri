@@ -58,11 +58,14 @@ pub async fn app_install_update(app: AppHandle) -> Result<bool, String> {
     };
     let version = update.version.clone();
     let mut last_percent = 0u64;
+    let mut downloaded_total = 0u64;
     update
         .download_and_install(
-            |downloaded, total| {
+            |chunk_len, total| {
+                // 插件回调给的是本次分片大小，需自行累计才是已下载总量。
+                downloaded_total += chunk_len as u64;
                 if let Some(total) = total {
-                    let percent = ((downloaded as u64) * 100 / total.max(1)) as u64;
+                    let percent = ((downloaded_total * 100) / total.max(1)).min(100) as u64;
                     if percent != last_percent {
                         last_percent = percent;
                         emit_event(
