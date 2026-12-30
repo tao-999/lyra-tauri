@@ -181,6 +181,8 @@ const api = {
     openConversationCache: () => invoke<string>('app_open_conversation_cache'),
     openExternal: (url: string) => invoke<boolean>('app_open_external', { url }),
     installUpdate: () => invoke<boolean>('app_install_update'),
+    getUpdateVersions: () => invoke<string[]>('app_update_versions'),
+    installVersion: (version: string) => invoke<boolean>('app_install_version', { version }),
     onUpdateAvailable: (callback: (info: UpdateAvailableInfo) => void) =>
       subscribe<UpdateAvailableInfo>('app:updateAvailable', callback),
     onUpdateProgress: (callback: (info: UpdateProgressInfo) => void) =>

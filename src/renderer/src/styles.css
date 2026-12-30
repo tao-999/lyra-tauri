@@ -7958,6 +7958,7 @@ div.agent-command-terminal pre {
   .project-context-menu,
   .image-context-menu,
   .editor-tab-context,
+  .update-menu,
   .settings-modal,
   .about-modal,
   .token-chart-modal {
@@ -8660,7 +8661,7 @@ div.agent-command-terminal pre {
   font-weight: 600;
 }
 
-/* —— 版本号与更新下拉（自动更新）—— */
+/* —— 版本号下拉（自动更新）—— */
 .titlebar-update {
   position: relative;
   margin-left: auto;
@@ -8675,15 +8676,15 @@ div.agent-command-terminal pre {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: #838ea0;
+  color: var(--muted);
   cursor: pointer;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 .titlebar-version:hover {
-  border-color: rgba(139, 124, 246, 0.28);
-  background: rgba(139, 124, 246, 0.1);
-  color: #c7c0ff;
+  border-color: rgba(10, 132, 255, 0.35);
+  background: var(--accent-soft);
+  color: #64b2ff;
 }
 .titlebar-version-caret {
   font-size: 8px;
@@ -8693,78 +8694,64 @@ div.agent-command-terminal pre {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6be08a;
-  box-shadow: 0 0 6px rgba(107, 224, 138, 0.8);
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(48, 209, 88, 0.8);
 }
+/* 下拉列表：直接悬挂在版本号下方，扁平列表而非气泡 */
 .update-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 3px);
   right: 0;
   z-index: 41;
-  width: 240px;
-  padding: 10px;
-  border: 1px solid var(--line-soft);
-  border-radius: 10px;
-  background: #171a22;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-}
-.update-menu-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 2px;
-  font-size: 11px;
-  color: #838ea0;
-}
-.update-menu-row strong {
-  color: #dfe4ed;
-  font-weight: 600;
-}
-.update-menu-latest {
-  justify-content: center;
-  color: #6be08a;
-}
-.update-menu-notes {
-  margin: 6px 2px;
-  max-height: 96px;
+  width: 160px;
+  max-height: 264px;
   overflow-y: auto;
-  white-space: pre-wrap;
-  font-size: 10px;
-  line-height: 1.5;
-  color: #838ea0;
-}
-.update-menu-install {
+  padding: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px;
+  background: rgba(39, 40, 45, 0.92);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  backdrop-filter: blur(28px) saturate(160 flex;
   width: 100%;
-  padding: 6px 0;
-  border: 1px solid rgba(139, 124, 246, 0.35);
-  border-radius: 7px;
-  background: rgba(139, 124, 246, 0.14);
-  color: #c7c0ff;
+  height: 28px;
+  align-items: center;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
 }
-.update-menu-install:hover {
-  background: rgba(139, 124, 246, 0.24);
+.update-version-row:hover {
+  background: var(--accent-soft);
+  color: #64b2ff;
 }
-.update-menu-install:disabled {
+.update-version-row:disabled {
   cursor: default;
-  opacity: 0.7;
+  opacity: 0.42;
 }
-.update-menu-progress-label {
-  margin: 8px 2px 4px;
-  font-size: 10px;
-  color: #838ea0;
+.update-version-empty {
+  padding: 6px 9px;
+  font-size: 11px;
+  color: var(--muted);
 }
-.update-menu-progress {
-  margin-top: 6px;
-  height: 4px;
+/* 下载进度：悬挂在版本号下方的细条 */
+.titlebar-progress {
+  position: absolute;
+  top: calc(100% + 3px);
+  right: 0;
+  z-index: 41;
+  width: 110px;
+  height: 3px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
 }
-.update-menu-progress > div {
+.titlebar-progress > div {
   height: 100%;
-  background: #8b7cf6;
+  background: var(--accent);
   transition: width 0.2s ease;
 }

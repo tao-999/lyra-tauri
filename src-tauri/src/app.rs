@@ -82,3 +82,86 @@ pub async fn app_install_update(app: AppHandle) -> Result<bool, String> {
         .map_err(|error| error.to_string())?;
     Ok(true)
 }
+
+/// 可更新版本列表：拉取 GitHub releases，返回新于当前版本的版本号（新到旧）。
+#[tauri::command]
+pub async fn app_update_versions(app: AppHandle) -> Result<Vec<String>, String> {
+    let current = parse_version(&app.package_info().version.to_string());
+    let resp = reqwest::get("https://api.github.com/repos/tao-999/lyra-tauri/releases")
+        .await
+        .map_err(|error| error.to_string())?;
+    let releases: Vec<serde_json::Value> = resp
+        .json()
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut versions: Vec<(String, (u64, u64, u64))> = Vec::new();
+    for release in releases {
+        let Some(tag) = release.get("tag_name").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let version = tag.trim_start_matches("v").to_string();
+        if let (Some(candidate), Some(base)) = (parse_version(&version), current) {
+            if candidate > base && !versions.iter().any(|(name, _)| name == &version) {
+                versions.push((version, candidate));
+            }
+        }
+    }
+    versions.sort_by(|left, right| right.1.cmp(&left.1));
+    Ok(versions.into_iter().map(|(version, _)| version).collect())
+}
+
+fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let parts: Vec<&str> = value.trim_start_matches("v").split(".").collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    Some((
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ))
+}
+
+/// 安装指定版本：拉取该版本 latest.json、restore 出 Update 后下载验签并运行安装器。
+#[tauri::command]
+pub async fn app_install_version(app: AppHandle, version: String) -> Result<bool, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|error| error.to_string())?;
+    let manifest_url = format!(
+        "https://github.com/tao-999/lyra-tauri/releases/download/v{}/latest.json",
+        version
+    );
+    let raw: serde_json::Value = reqwest::get(&manifest_url)
+        .await
+        .map_err(|error| error.to_string())?
+        .json()
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(update) = updater.restore_update(raw).map_err(|error| error.to_string())? else {
+        return Ok(false);
+    };
+    let mut last_percent = 0u64;
+    let mut downloaded_total = 0u64;
+    update
+        .download_and_install(
+            |chunk_len, total| {
+                // 插件回调给的是本次分片大小，需自行累计才是已下载总量。
+                downloaded_total += chunk_len as u64;
+                if let Some(total) = total {
+                    let percent = ((downloaded_total * 100) / total.max(1)).min(100) as u64;
+                    if percent != last_percent {
+                        last_percent = percent;
+                        emit_event(
+                            &app,
+                            "app:updateProgress",
+                            json!({ "version": version.clone(), "percent": percent }),
+                        );
+                    }
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}

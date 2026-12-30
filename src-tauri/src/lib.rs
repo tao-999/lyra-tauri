@@ -194,6 +194,8 @@ pub fn run() {
             app::window_toggle_maximize,
             app::window_close,
             app::app_install_update,
+            app::app_update_versions,
+            app::app_install_version,
             // 持久化与会话
             storage::persistence_get,
             storage::persistence_set,

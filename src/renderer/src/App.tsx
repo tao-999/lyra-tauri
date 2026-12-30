@@ -70,6 +70,8 @@ export default function App(): React.JSX.Element {
   const [updateInfo, setUpdateInfo] = useState<UpdateAvailableInfo | null>(null)
   const [updateProgress, setUpdateProgress] = useState<number | null>(null)
   const [installing, setInstalling] = useState(false)
+  const [versionList, setVersionList] = useState<string[]>([])
+  const [versionsLoading, setVersionsLoading] = useState(false)
   const [appVersion, setAppVersion] = useState('')
   const [projectWidth, setProjectWidth] = useState(() =>
     Number(localStorage.getItem('layout-project-width') || 260)
@@ -157,6 +159,27 @@ export default function App(): React.JSX.Element {
       offProgress()
     }
   }, [])
+
+  // 打开版本下拉时拉取可更新版本列表（GitHub releases，仅新于当前版本）。
+  useEffect(() => {
+    if (!updateMenuOpen) return
+    let active = true
+    setVersionsLoading(true)
+    void window.localAgent.app
+      .getUpdateVersions()
+      .then((versions) => {
+        if (active) setVersionList(versions)
+      })
+      .catch(() => {
+        if (active) setVersionList([])
+      })
+      .finally(() => {
+        if (active) setVersionsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [updateMenuOpen])
 
   // 点击版本下拉外部时关闭菜单（document 级监听，兼容两套主题的定位上下文）。
   useEffect(() => {
@@ -574,69 +597,58 @@ export default function App(): React.JSX.Element {
             className="titlebar-version"
             type="button"
             onClick={() => setUpdateMenuOpen((open) => !open)}
-            title="版本与更新"
-          >
-            {appVersion ? `v${appVersion}` : '…'}
-            {updateInfo && <span className="titlebar-version-dot" />}
+            title="版本与更新">
+            {installing
+              ? updateProgress !== null && updateProgress > 0
+                ? `下载中 ${updateProgress}%`
+                : "准备中…"
+              : appVersion
+                ? `v${appVersion}`
+                : "…"}
+            {!installing && updateInfo && <span className="titlebar-version-dot" />}
             <span className="titlebar-version-caret">▾</span>
           </button>
+          {installing && (
+            <div className="titlebar-progress">
+              <div style={{ width: `${updateProgress ?? 0}%` }} />
+            </div>
+          )}
           {updateMenuOpen && (
-            <>
-              <div className="update-menu" role="menu">
-                <div className="update-menu-row">
-                  <span>当前版本</span>
-                  <strong>{appVersion ? `v${appVersion}` : '…'}</strong>
-                </div>
-                {updateInfo ? (
-                  <>
-                    <div className="update-menu-row">
-                      <span>可更新到</span>
-                      <strong>v{updateInfo.version}</strong>
-                    </div>
-                    {updateInfo.body ? (
-                      <p className="update-menu-notes">{updateInfo.body}</p>
-                    ) : null}
-                    <button
-                      className="update-menu-install"
-                      type="button"
-                      disabled={installing}
-                      onClick={() => {
-                        setInstalling(true)
-                        setUpdateProgress(0)
-                        void window.localAgent.app
-                          .installUpdate()
-                          .then((ok) => {
-                            if (!ok) {
-                              setInstalling(false)
-                              setUpdateProgress(null)
-                            }
-                          })
-                          .catch(() => {
-                            setInstalling(false)
-                            setUpdateProgress(null)
-                          })
-                      }}
-                    >
-                      {installing ? "安装更新…" : "安装更新"}
-                    </button>
-                    {installing && (
-                      <div className="update-menu-progress-block">
-                        <div className="update-menu-progress-label">
-                          {updateProgress !== null && updateProgress > 0
-                            ? `下载中 ${updateProgress}%`
-                            : "准备中…"}
-                        </div>
-                        <div className="update-menu-progress">
-                          <div style={{ width: `${updateProgress ?? 0}%` }} />
-                        </div>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="update-menu-row update-menu-latest">已是最新版本</div>
-                )}
-              </div>
-            </>
+            <div className="update-menu" role="listbox">
+              {versionsLoading && (
+                <div className="update-version-empty">加载版本列表…</div>
+              )}
+              {!versionsLoading && versionList.length === 0 && (
+                <div className="update-version-empty">已是最新版本</div>
+              )}
+              {versionList.map((version) => (
+                <button
+                  key={version}
+                  className="update-version-row"
+                  type="button"
+                  disabled={installing}
+                  onClick={() => {
+                    setUpdateMenuOpen(false)
+                    setInstalling(true)
+                    setUpdateProgress(0)
+                    void window.localAgent.app
+                      .installVersion(version)
+                      .then((ok) => {
+                        if (!ok) {
+                          setInstalling(false)
+                          setUpdateProgress(null)
+                        }
+                      })
+                      .catch(() => {
+                        setInstalling(false)
+                        setUpdateProgress(null)
+                      })
+                  }}
+                >
+                  v{version}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       </header>
