@@ -30,6 +30,7 @@ import {
 import ReactMarkdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
+import rehypeRaw from 'rehype-raw'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import 'highlight.js/styles/github-dark.css'
@@ -1425,7 +1426,7 @@ export function FileWorkspace(): React.JSX.Element {
               <div className="markdown-preview">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkMath]}
-                  rehypePlugins={[[rehypeKatex, markdownKatexOptions], rehypeHighlight]}
+                  rehypePlugins={[rehypeRaw, [rehypeKatex, markdownKatexOptions], rehypeHighlight]}
                   components={{
                     a: ({ children, ...props }) => (
                       <a {...props} target="_blank" rel="noreferrer">
