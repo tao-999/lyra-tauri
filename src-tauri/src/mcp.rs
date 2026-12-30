@@ -324,17 +324,25 @@ impl McpManager {
     /// stdio：起子进程 → initialize 握手 → initialized 通知 → tools/list。
     async fn connect_stdio(&self, config: &McpServerConfig) -> Result<Vec<(String, Option<String>, Value)>, String> {
         let command = config.command.clone().ok_or("stdio 服务缺少启动命令")?;
-        // 先直接 spawn；Windows 下失败（如 PATH 里的 npx.cmd 解析不到）回退 cmd /C，
-        // 对齐 Electron 版 MCP SDK StdioClientTransport 的行为。
+        // 先直接 spawn；Windows 下失败（如 PATH 里的 npx.cmd 解析不到）回退 PowerShell -Command，
+        // PowerShell 按 PATHEXT 解析 .cmd/.bat/.exe，无需 cmd。
         let mut child = match spawn_stdio_child(&command, &config.args, &config.env) {
             Ok(child) => child,
             Err(first_error) if cfg!(windows) => {
-                let mut cmd_args: Vec<String> = vec!["/C".to_string(), command.clone()];
-                cmd_args.extend(config.args.iter().cloned());
-                match spawn_stdio_child("cmd", &cmd_args, &config.env) {
+                let mut command_line = format!("& '{}'", command.replace('\'', "''"));
+                for arg in config.args.iter() {
+                    command_line.push_str(&format!(" '{}'", arg.replace('\'', "''")));
+                }
+                let ps_args: Vec<String> = vec![
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-Command".to_string(),
+                    command_line,
+                ];
+                match spawn_stdio_child("powershell.exe", &ps_args, &config.env) {
                     Ok(child) => child,
                     Err(second_error) => {
-                        return Err(format!("{first_error}（cmd /C 回退也失败：{second_error}）"))
+                        return Err(format!("{first_error}（PowerShell 回退也失败：{second_error}）"))
                     }
                 }
             }

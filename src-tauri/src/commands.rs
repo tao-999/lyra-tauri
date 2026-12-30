@@ -82,21 +82,15 @@ pub fn no_console_window(builder: &mut tokio::process::Command) {
     builder.creation_flags(0x08000000);
 }
 
-#[cfg(windows)]
-pub fn no_console_window_std(builder: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    builder.creation_flags(0x08000000);
-}
-
-/// Windows 下用 cmd /C 执行命令串，与 Electron 版 shellEnvironment 行为一致。
+/// Windows 下用 PowerShell -Command 执行命令串（Lyra 不使用 cmd）。
 fn spawn_command(command: &str, cwd: &str) -> Result<tokio::process::Child, String> {
     #[cfg(windows)]
-    let mut builder = tokio::process::Command::new("cmd");
+    let mut builder = tokio::process::Command::new("powershell.exe");
     #[cfg(not(windows))]
     let mut builder = tokio::process::Command::new("sh");
     #[cfg(windows)]
     {
-        builder.arg("/C").arg(command);
+        builder.arg("-NoProfile").arg("-NonInteractive").arg("-Command").arg(command);
     }
     #[cfg(not(windows))]
     {
@@ -131,7 +125,7 @@ pub async fn command_run(
     let stderr = child.stderr.take();
     let id_owned = id.to_string();
 
-    // 逐行读原始字节再解码：cmd.exe 的 GBK 输出与 node 系工具的 UTF-8 输出
+    // 逐行读原始字节再解码：原生命令的 GBK 输出与 node 系工具的 UTF-8 输出
     // 混在同一条流里时，整条流一次性解码必然牺牲一边。
     if let Some(stdout) = stdout {
         let app_clone = app.clone();
@@ -269,7 +263,7 @@ pub async fn code_run(request: Value) -> Result<Value, String> {
             vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
             "",
         ),
-        "shell" | "cmd" | "bat" => ("cmd.exe", vec!["/D", "/Q"], "\r\nexit\r\n"),
+        "shell" | "cmd" | "bat" => ("powershell.exe", vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"], ""),
         "bash" | "sh" => ("bash", vec!["-s"], ""),
         other => {
             return Ok(json!({

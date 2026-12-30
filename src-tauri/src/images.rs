@@ -41,16 +41,11 @@ pub async fn images_open(app: AppHandle, source: String) -> Result<bool, String>
     }
     #[cfg(windows)]
     {
-        // cmd /C 直接执行 png 路径会报「不是内部或外部命令」——png 不是可执行程序，
-        // cmd 只会找 .exe/.bat/.cmd。必须经 start（ShellExecute）走文件关联唤起默认看图程序。
+        // explorer 走 ShellExecute 文件关联唤起默认看图程序（不经 cmd）。
+        // 路径不加手动引号：含空格时 Rust Command 自动加外层引号。
         let path_str = path.to_string_lossy().replace('/', "\\");
         eprintln!("[images_open] source={source} path={path_str}");
-        let mut launcher = std::process::Command::new("cmd");
-        crate::commands::no_console_window_std(&mut launcher);
-        launcher
-            .arg("/C")
-            .arg("start")
-            .arg("")
+        std::process::Command::new("explorer")
             .arg(&path_str)
             .spawn()
             .map_err(|error| error.to_string())?;

@@ -868,11 +868,9 @@ pub fn files_open_external(file_path: String) -> Result<bool, String> {
     let path = PathBuf::from(&file_path);
     #[cfg(windows)]
     {
-        let mut launcher = std::process::Command::new("cmd");
-        crate::commands::no_console_window_std(&mut launcher);
-        launcher
-            .arg("/C")
-            .arg(format!("\"{}\"", path.display()))
+        // explorer 走 ShellExecute 文件关联打开文件（不经 cmd）。
+        std::process::Command::new("explorer")
+            .arg(path.display().to_string())
             .spawn()
             .map_err(|error| error.to_string())?;
     }

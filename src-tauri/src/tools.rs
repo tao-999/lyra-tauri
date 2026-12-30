@@ -1148,9 +1148,6 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    // 临时 bat 绝不能在 spawn 后立即删：cmd 拿到路径后是边执行边按偏移重读 bat 的，
-    // spawn 返回时它可能还没打开文件——实测「spawn 即删」30/30 全部
-    // 「'...bat' 不是内部或外部命令」竞态。清理挪到子进程退出之后（见函数尾部）。
     let start = std::time::Instant::now();
 
     // 流式读取 stdout/stderr（对齐 Electron 版 spawn + 逐行读）：逐行解码、
