@@ -1137,7 +1137,7 @@ async fn compact_before_next_model_request(
         .and_then(|state| state.get("limitTokens"))
         .and_then(Value::as_u64)
         .filter(|value| *value > 0)
-        .unwrap_or_else(|| crate::llm::model_limit_tokens(model));
+        .unwrap_or_else(|| crate::llm::effective_context_limit(model));
     let mut on_compaction_progress = move |usage: Value| {
         let mut display = usage.clone();
         if let Some(object) = display.as_object_mut() {
@@ -1222,10 +1222,13 @@ async fn compact_before_next_model_request(
         .and_then(|state| state.get("limitTokens"))
         .and_then(Value::as_u64)
         .filter(|value| *value > 0)
-        .unwrap_or_else(|| crate::llm::model_limit_tokens(model));
+        .unwrap_or_else(|| crate::llm::effective_context_limit(model));
     // usedTokens：压缩前的实测值已失效，按压缩后的消息集估算真实占用，
     // 标记 estimated，等下一次请求的 live 实测（≤250ms）覆盖。
     let estimated_used = crate::llm::estimate_messages_context_tokens(messages);
+    // 压缩/截断后刷新 latest：请求前重算读取 latest.usedTokens——不刷新会读到
+    // 压缩前的高值，导致下一轮重复压缩/截断。
+    tracker.note_context_after_compaction(estimated_used, limit_tokens);
     emit_agent_event(app, state, request_id, json!({
         "type": "context",
         "usage": tracker.visible_usage(),
@@ -1478,7 +1481,7 @@ async fn run_agent(
     let local_resource_index = Some(build_local_resource_index(&workspace_root, &history_archive, history_enabled));
 
     // 工具结果预算（对齐 toolResultCharBudget）：按模型窗口折算，未知窗口取保守值。
-    let tool_result_budget = crate::tools::tool_result_char_budget(crate::llm::model_limit_tokens(&model));
+    let tool_result_budget = crate::tools::tool_result_char_budget(crate::llm::effective_context_limit(&model));
 
     // Electron 版没有「Agent 已启动」状态块（渲染层会把 status 事件转成 operation 块），
     // 这里不发射，保持 UI 交互一致。
@@ -1497,6 +1500,8 @@ async fn run_agent(
     let mut context_window_slides = 0usize;
     // 实时占用≥85% 触发的「中断→压缩→重发」次数；超过 2 次不再中断，防压缩压不下去时无限循环。
     let mut compaction_interrupts = 0u32;
+    // 实时占用超出 100% 触发的「中断→截断→重发」次数；上限 2 次，防截断压不下去时无限循环。
+    let mut truncation_interrupts = 0u32;
     // 重复/语义循环打断后的「截断→收尾提示→重发」次数；仅计数（状态展示用），
     // 不设上限——一直重发直到模型给出结果或用户停止。
     let mut repetition_nudges = 0u32;
@@ -1519,10 +1524,32 @@ async fn run_agent(
             inject_guidance_messages(&mut messages, &guidance);
         }
 
-        // 请求前上下文压缩（唯一触发点）：上一轮真实占用达到 85% 时先压缩再发请求。
-        // 瘦身逻辑已整体移除——上下文压力只由这一条 85% 压缩逻辑管理。
-        if tracker.compaction_pending {
-            compact_before_next_model_request(app, state, &request_id, &mut messages, &model, &mut tracker, stop_flag.clone()).await;
+        // 事件驱动统一触发器：每次请求前重算 f(used, limit)。活窗口或占用任一变化，
+        // Compact → 先压缩再发请求；Truncate → 先截断再发请求。唯一判定入口，与流内/轮末同源。
+        {
+            let live_limit = crate::llm::effective_context_limit(&model);
+            let last_used = tracker.latest_context_state()
+                .and_then(|state| state.get("usedTokens"))
+                .and_then(Value::as_u64).unwrap_or(0);
+            match crate::llm::evaluate_context_pressure(last_used, live_limit) {
+                crate::llm::ContextPressure::Compact => {
+                    tracker.compaction_pending = true;
+                    compact_before_next_model_request(app, state, &request_id, &mut messages, &model, &mut tracker, stop_flag.clone()).await;
+                }
+                crate::llm::ContextPressure::Truncate => {
+                    let removed = crate::llm::truncate_context_over_budget(&mut messages, live_limit);
+                    let estimated_used = crate::llm::estimate_messages_context_tokens(&messages);
+                    tracker.note_context_after_compaction(estimated_used, live_limit);
+                    if removed > 0 {
+                        emit_agent_event(app, state, &request_id, json!({
+                            "type": "status",
+                            "title": "上下文超出窗口 · 已截断",
+                            "content": format!("实测占用超出活窗口 100%，已丢弃并归档最早的 {removed} 条消息，后续请求只携带保留内容。")
+                        }));
+                    }
+                }
+                crate::llm::ContextPressure::Normal => {}
+            }
         }
 
         // 账本随轮次回写（Electron 靠 JS 数组引用共享，Rust 需显式写回）：
@@ -1830,6 +1857,41 @@ async fn run_agent(
                 "type": "status",
                 "title": "压缩后占用仍超阈值",
                 "content": "已中断并压缩两次，实测占用仍未降到阈值以下，本轮不再中断，继续正常执行。"
+            }));
+        }
+
+        // 实时占用超出 100%（服务端实测 prompt+generated）：stream 里已就地打断生成。
+        // 用户规则——只要真实占用超出窗口就立刻进截断逻辑。部分输出写回账本，
+        // 截断后原地重发本轮；上限 2 次防截断压不下去时无限循环。
+        if stream_result.truncation_required {
+            if !stream_result.content.is_empty() || !stream_result.reasoning.is_empty() {
+                let mut partial = json!({ "role": "assistant", "content": stream_result.content.clone() });
+                if !stream_result.reasoning.is_empty() {
+                    partial["reasoning_content"] = json!(stream_result.reasoning.clone());
+                }
+                messages.push(partial);
+            }
+            if truncation_interrupts < 2 {
+                truncation_interrupts += 1;
+                let live_limit = crate::llm::effective_context_limit(&model);
+                let removed = crate::llm::truncate_context_over_budget(&mut messages, live_limit);
+                let estimated_used = crate::llm::estimate_messages_context_tokens(&messages);
+                tracker.note_context_after_compaction(estimated_used, live_limit);
+                emit_agent_event(app, state, &request_id, json!({
+                    "type": "status",
+                    "title": format!("上下文超出窗口 · 已截断（{truncation_interrupts}/2）"),
+                    "content": if removed > 0 {
+                        format!("实测占用超出活窗口 100%，已丢弃并归档最早的 {removed} 条消息，截断后原地重发。")
+                    } else {
+                        "实测占用超出活窗口 100%，但没有更早的消息可丢弃，继续执行。".to_string()
+                    }
+                }));
+                continue;
+            }
+            emit_agent_event(app, state, &request_id, json!({
+                "type": "status",
+                "title": "截断后占用仍超阈值",
+                "content": "已中断并截断两次，实测占用仍超出 100%，本轮不再中断，继续正常执行。"
             }));
         }
 
@@ -2508,6 +2570,14 @@ pub fn agent_guide(state: State<AppState>, app: AppHandle, request: Value) -> Re
         "title": "收到运行中引导",
         "content": display_content
     }));
+    Ok(true)
+}
+
+#[tauri::command]
+/// 事件驱动活窗口推送：前端设置改窗口时立即调用，写入全局活窗口 + watch 通道。
+/// 进行中的流 select! 经 limit_rx.changed() 立刻被唤醒重算触发——不等下一个 chunk/tick。
+pub fn agent_set_context_limit(limit_tokens: u64) -> Result<bool, String> {
+    crate::llm::set_live_context_limit(limit_tokens);
     Ok(true)
 }
 

@@ -193,6 +193,7 @@ pub fn run() {
             // Agent
             agent::agent_start,
             agent::agent_guide,
+            agent::agent_set_context_limit,
             agent::agent_user_file_edit,
             agent::agent_stop,
             agent::agent_sessions,

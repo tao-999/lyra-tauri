@@ -242,6 +242,7 @@ const api = {
   agent: {
     start: (request: AgentStartRequest) => invoke<boolean>('agent_start', { request }),
     guide: (request: AgentGuideRequest) => invoke<boolean>('agent_guide', { request }),
+    setContextLimit: (limitTokens: number) => invoke<boolean>('agent_set_context_limit', { limitTokens }),
     noteUserFileEdit: (root: string, filePath: string, revision: number, startLine: number, endLine: number) => {
       void invoke('agent_user_file_edit', { root, filePath, revision, startLine, endLine }).catch(
         () => undefined

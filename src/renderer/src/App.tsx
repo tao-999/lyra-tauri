@@ -141,6 +141,12 @@ export default function App(): React.JSX.Element {
     }
   }, [])
 
+  // 事件驱动上下文窗口：设置改窗口立即推送主进程，运行中的触发器 f(used, limit) 读活值。
+  const modelContextLimit = useAppStore((state) => state.model.contextLength || state.model.maxContextLength || 0)
+  useEffect(() => {
+    void window.localAgent.agent.setContextLimit(modelContextLimit)
+  }, [modelContextLimit])
+
   useEffect(() => {
     const state = useAppStore.getState()
     const restoredFiles = [...state.openFiles]

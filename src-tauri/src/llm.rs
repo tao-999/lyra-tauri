@@ -3,7 +3,7 @@
 // delta.reasoning_content/reasoning/thinking → reasoning，tool_calls 按 index 聚合，
 // stream_options.include_usage 收尾时给出 usage。
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Map, Value};
@@ -20,6 +20,9 @@ pub struct StreamResult {
     /// 流式期间服务端实测占用（live prompt+generated）达到压缩阈值（≥85%）：
     /// 生成已被就地打断，agent 循环必须先执行压缩再原地重发本轮。
     pub compaction_required: bool,
+    /// 流式期间服务端实测占用（live prompt+generated）超出活窗口 100%：
+    /// 生成已被就地打断，agent 循环必须先截断（丢弃旧消息）再原地重发本轮。
+    pub truncation_required: bool,
     /// 流式期间用户补充消息（agent:guide）到达：生成已被就地打断，
     /// agent 循环应注入补充并原地重发本轮。
     pub guidance_interrupted: bool,
@@ -425,6 +428,71 @@ pub const CONTEXT_COMPACTION_TARGET_RATIO: f64 = 0.1;
 pub fn should_compact_context(used_tokens: u64, limit_tokens: u64) -> bool {
     limit_tokens > 0 && (used_tokens as f64 / limit_tokens as f64) >= CONTEXT_COMPACTION_TRIGGER_RATIO
 }
+// ── 事件驱动上下文触发器：f(used, limit) 纯函数 + 活窗口 ──────────────────────
+/// 活上下文窗口（事件驱动）：前端在设置改窗口时立即推送。运行中的 run 读它而非
+/// run 开始钉死的模型快照——used 或 limit 任一变化都立刻重算触发条件。0 = 未推送，
+/// 回落到模型快照。
+static LIVE_CONTEXT_LIMIT: AtomicU64 = AtomicU64::new(0);
+
+pub fn live_context_limit() -> u64 {
+    LIVE_CONTEXT_LIMIT.load(Ordering::SeqCst)
+}
+
+pub fn set_live_context_limit(limit: u64) {
+    LIVE_CONTEXT_LIMIT.store(limit, Ordering::SeqCst);
+    let _ = live_limit_sender().send(limit);
+}
+
+/// 事件驱动 push 通道（rxjs BehaviorSubject 的 Rust 等价物）：最新值 + 变化通知。
+/// 前端改窗口时 set_live_context_limit 写入，进行中的流 select! 经 limit_rx.changed()
+/// 立刻被唤醒重算触发——不等下一个 chunk/tick。
+static LIVE_LIMIT_TX: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+
+fn live_limit_sender() -> &'static tokio::sync::watch::Sender<u64> {
+    LIVE_LIMIT_TX.get_or_init(|| tokio::sync::watch::channel(0u64).0)
+}
+
+/// 订阅活窗口变化流：每条进行中的流一个 receiver，供 select! 使用。
+pub fn live_limit_receiver() -> tokio::sync::watch::Receiver<u64> {
+    live_limit_sender().subscribe()
+}
+
+/// 生效上下文窗口：前端推送的活值优先，为 0 时回落模型快照。
+/// 压缩/截断触发与圆环分母同源于此。
+pub fn effective_context_limit(model: &Value) -> u64 {
+    let live = live_context_limit();
+    if live > 0 {
+        live
+    } else {
+        model_limit_tokens(model)
+    }
+}
+
+/// 上下文压力档位（事件驱动触发器 f(used, limit) 的输出）：
+/// - Truncate：占用 > 100，立刻压缩（摘要替换历史）；
+/// - Normal：低于阈值，不动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextPressure {
+    Normal,
+    Compact,
+    Truncate,
+}
+
+/// 统一触发器：(used, limit) 的纯函数。used 或 limit 任一变化都必须立刻重算。
+/// 这是压缩/截断的唯一判定入口——流内、请求前、轮末全部走它，杜绝口径分叉。
+pub fn evaluate_context_pressure(used_tokens: u64, limit_tokens: u64) -> ContextPressure {
+    if limit_tokens == 0 {
+        return ContextPressure::Normal;
+    }
+    let ratio = used_tokens as f64 / limit_tokens as f64;
+    if ratio > 1.0 {
+        ContextPressure::Truncate
+    } else if ratio >= CONTEXT_COMPACTION_TRIGGER_RATIO {
+        ContextPressure::Compact
+    } else {
+        ContextPressure::Normal
+    }
+}
 
 /// 整理摘要篇幅的**下限**（窗口的 10%，对齐 contextCompactionOutputLimit）。
 /// 上限是本函数返回值的 2 倍（窗口 20%），在 compact_context_epoch 里推导；
@@ -664,7 +732,7 @@ pub fn shrink_context_after_compaction_failure(
     error_message_text: &str,
 ) -> (usize, usize) {
     if is_context_window_overflow_error(error_message_text) {
-        let limit_tokens = model_limit_tokens(model).max(parse_context_window_tokens(error_message_text));
+        let limit_tokens = effective_context_limit(model).max(parse_context_window_tokens(error_message_text));
         if limit_tokens > 0 {
             let slid = slide_context_window_to_budget(messages, (limit_tokens as f64 * 0.5) as u64);
             if slid > 0 {
@@ -673,6 +741,22 @@ pub fn shrink_context_after_compaction_failure(
         }
     }
     (0, hard_truncate_context_epoch(messages))
+}
+
+/// 占用驱动的截断（>100%）：按活窗口 50% 预算滑动窗口丢弃最早历史；
+/// 滑不动（消息太少/单条太大）时硬截断兜底。返回丢弃条数（0 = 无需或无法截断）。
+/// 与 shrink_context_after_compaction_failure 的区别：本函数由占用比例触发，
+/// 不依赖服务端溢出错误——用户改小窗口导致 used/limit > 100% 时立刻走这里。
+pub fn truncate_context_over_budget(messages: &mut Vec<Value>, limit_tokens: u64) -> usize {
+    if limit_tokens == 0 {
+        return 0;
+    }
+    let budget = (limit_tokens as f64 * 0.5) as u64;
+    let slid = slide_context_window_to_budget(messages, budget);
+    if slid > 0 {
+        return slid;
+    }
+    hard_truncate_context_epoch(messages)
 }
 
 /// 模型上下文窗口上限（对齐 model.contextLength || model.maxContextLength || 0）。
@@ -693,7 +777,7 @@ pub async fn compact_context_epoch(
     stop_flag: Arc<AtomicBool>,
     on_usage_progress: &mut (dyn FnMut(Value) + Send + '_),
 ) -> Result<(String, Value, String), String> {
-    let limit_tokens = model_limit_tokens(model);
+    let limit_tokens = effective_context_limit(model);
     let archive = serialize_context_epoch(messages);
     let target_tokens = context_compaction_output_limit(limit_tokens);
     // 摘要篇幅必须是「区间」而不是纯上限：旧指令只写「最多 N Token」，对本地模型
@@ -964,7 +1048,7 @@ impl ContextTracker {
         }
         let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
         let completion = usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
-        let limit_tokens = model_limit_tokens(model);
+        let limit_tokens = effective_context_limit(model);
         self.latest = Some(json!({
             "usedTokens": prompt + completion,
             "limitTokens": limit_tokens,
@@ -983,7 +1067,7 @@ impl ContextTracker {
     /// 同时回写 self.latest：压缩收尾/落盘读取 latest 时携带真实窗口值而非 0，
     /// 保证圆环分母与压缩触发分母同源。
     pub fn with_limit(&mut self, mut state: Value, model: &Value) -> Value {
-        let limit = model_limit_tokens(model);
+        let limit = effective_context_limit(model);
         if let Some(object) = state.as_object_mut() {
             object.insert("limitTokens".into(), json!(limit));
         }
@@ -993,6 +1077,19 @@ impl ContextTracker {
             }
         }
         state
+    }
+
+    /// 压缩/截断后用整理后的估算占用刷新 latest 并清闩锁。请求前重算读取
+    /// latest.usedTokens——不刷新会读到压缩前的高值，导致重复压缩/截断。
+    pub fn note_context_after_compaction(&mut self, estimated_used: u64, limit_tokens: u64) {
+        self.latest = Some(json!({
+            "usedTokens": estimated_used,
+            "limitTokens": limit_tokens,
+            "estimated": true,
+            "compacting": false,
+            "updatedAt": crate::state::now_ms()
+        }));
+        self.compaction_pending = false;
     }
 }
 
@@ -1752,6 +1849,7 @@ pub async fn stream_chat_completion(
         usage: None,
         parse_error: None,
         compaction_required: false,
+        truncation_required: false,
         guidance_interrupted: false,
     };
     // index → 已聚合的工具调用（id/name/arguments 分片拼接）。
@@ -1866,11 +1964,21 @@ pub async fn stream_chat_completion(
     // chunk 先到处理 chunk，定时器先到处理限频上报。
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // 实时压缩中断（用户规则）：只要服务端实测占用（live prompt+generated）达到
-    // 压缩阈值（85%），无论此刻在 prefill/思考/生成，立刻打断本次流式，交回 agent
-    // 循环马上执行压缩，压缩后原地重发本轮。
-    let context_limit_tokens = model_limit_tokens(model);
+    // 事件驱动 push：订阅活窗口变化流。前端改窗口时 set_live_context_limit 写入
+    // watch 通道，下方 select! 的 limit_rx.changed() 分支立刻被唤醒重算触发。
+    let mut limit_rx = live_limit_receiver();
+    // 实时压缩/截断中断（用户规则）：只要服务端实测占用（live prompt+generated）
+    // 达到活窗口的 85% 立刻打断交回 agent 压缩，超出 100% 立刻打断交回截断。
+    // 活窗口事件驱动 push：用户在设置改窗口时前端立即推送，进行中的流经
+    // watch 通道立刻被唤醒重算触发——不再钉死在流开始时的快照。
+    // 模型自身窗口为 0（整理请求置 0 关闭中断）时保持 0，不让活值复活该中断。
+    let mut context_limit_tokens = if model_limit_tokens(model) > 0 {
+        effective_context_limit(model)
+    } else {
+        0
+    };
     let mut compaction_required = false;
+    let mut truncation_required = false;
     let mut guidance_interrupted = false;
     loop {
         // 用户补充消息打断：agent:guide 置位闩锁后，在每次循环迭代顶部消费。
@@ -1883,6 +1991,34 @@ pub async fn stream_chat_completion(
             }
         }
         tokio::select! {
+            // 事件驱动 push：前端改窗口时 set_live_context_limit 写入 watch 通道，
+            // 本分支立刻被唤醒重算——不等下一个 chunk/tick。rxjs 等价物。
+            _ = limit_rx.changed() => {
+                let _live = *limit_rx.borrow_and_update();
+                let live_limit = effective_context_limit(model);
+                if model_limit_tokens(model) > 0 {
+                    context_limit_tokens = live_limit;
+                    if live_limit > 0 {
+                        let guard = live_slot.lock().unwrap();
+                        let prompt = guard.prompt_tokens;
+                        let reading = guard.phase.contains("reading") || guard.phase.contains("prefill");
+                        let output = if reading { 0 } else { guard.generated };
+                        if prompt > 0 {
+                            match evaluate_context_pressure(prompt + output, live_limit) {
+                                ContextPressure::Compact => {
+                                    compaction_required = true;
+                                    break;
+                                }
+                                ContextPressure::Truncate => {
+                                    truncation_required = true;
+                                    break;
+                                }
+                                ContextPressure::Normal => {}
+                            }
+                        }
+                    }
+                }
+            }
             chunk = stream.next() => {
                 let Some(chunk) = chunk else { break };
                 if stop_flag.load(Ordering::SeqCst) {
@@ -2100,12 +2236,18 @@ pub async fn stream_chat_completion(
                 // 压缩中断判定与环同源：用刚上报给环的同一分子（prompt + output_tokens），
                 // 而不是 live.0 + live.1。环在 reading 阶段把输出记 0，若这里仍加 live.1，
                 // 就会出现「环显示 79% 却触发压缩」的口径错位。同一个值、同一个 85% 判断。
-                if context_limit_tokens > 0
-                    && live.0 > 0
-                    && (prompt + output_tokens) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
-                {
-                    compaction_required = true;
-                    break;
+                if context_limit_tokens > 0 && live.0 > 0 {
+                    match evaluate_context_pressure(prompt + output_tokens, context_limit_tokens) {
+                        ContextPressure::Compact => {
+                            compaction_required = true;
+                            break;
+                        }
+                        ContextPressure::Truncate => {
+                            truncation_required = true;
+                            break;
+                        }
+                        ContextPressure::Normal => {}
+                    }
                 }
             }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -2176,11 +2318,18 @@ pub async fn stream_chat_completion(
                         );
                         // 压缩中断判定与环同源：用刚上报给环的同一分子（live.0 + output），
                         // reading 阶段 output=0，与环显示保持一致，杜绝「环未到 85% 却触发」。
-                        if context_limit_tokens > 0
-                            && (live.0 + output) as f64 >= context_limit_tokens as f64 * CONTEXT_COMPACTION_TRIGGER_RATIO
-                        {
-                            compaction_required = true;
-                            break;
+                        if context_limit_tokens > 0 {
+                            match evaluate_context_pressure(live.0 + output, context_limit_tokens) {
+                                ContextPressure::Compact => {
+                                    compaction_required = true;
+                                    break;
+                                }
+                                ContextPressure::Truncate => {
+                                    truncation_required = true;
+                                    break;
+                                }
+                                ContextPressure::Normal => {}
+                            }
                         }
                     }
                 }
@@ -2188,6 +2337,7 @@ pub async fn stream_chat_completion(
         }
     }
     result.compaction_required = compaction_required;
+    result.truncation_required = truncation_required;
     result.guidance_interrupted = guidance_interrupted;
     finish(result, &mut tool_slots, started_at)
 }
