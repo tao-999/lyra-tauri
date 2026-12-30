@@ -87,27 +87,55 @@ pub async fn app_install_update(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub async fn app_update_versions(app: AppHandle) -> Result<Vec<String>, String> {
     let current = parse_version(&app.package_info().version.to_string());
-    let resp = reqwest::get("https://api.github.com/repos/tao-999/lyra-tauri/releases")
-        .await
-        .map_err(|error| error.to_string())?;
-    let releases: Vec<serde_json::Value> = resp
-        .json()
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut versions: Vec<(String, (u64, u64, u64))> = Vec::new();
-    for release in releases {
-        let Some(tag) = release.get("tag_name").and_then(|value| value.as_str()) else {
-            continue;
-        };
-        let version = tag.trim_start_matches("v").to_string();
-        if let (Some(candidate), Some(base)) = (parse_version(&version), current) {
-            if candidate > base && !versions.iter().any(|(name, _)| name == &version) {
-                versions.push((version, candidate));
+    let client = reqwest::Client::new();
+    // GitHub API 强制要求 User-Agent 头，reqwest 默认不带，缺失会直接 403。
+    let api = client
+        .get("https://api.github.com/repos/tao-999/lyra-tauri/releases")
+        .header("User-Agent", "lyra-updater")
+        .send()
+        .await;
+    if let Ok(resp) = api {
+        if resp.status().is_success() {
+            if let Ok(releases) = resp.json::<Vec<serde_json::Value>>().await {
+                let mut versions: Vec<(String, (u64, u64, u64))> = Vec::new();
+                for release in releases {
+                    let Some(tag) = release.get("tag_name").and_then(|value| value.as_str()) else {
+                        continue;
+                    };
+                    let version = tag.trim_start_matches("v").to_string();
+                    if let (Some(candidate), Some(base)) = (parse_version(&version), current) {
+                        if candidate > base && !versions.iter().any(|(name, _)| name == &version) {
+                            versions.push((version, candidate));
+                        }
+                    }
+                }
+                if !versions.is_empty() {
+                    versions.sort_by(|left, right| right.1.cmp(&left.1));
+                    return Ok(versions.into_iter().map(|(version, _)| version).collect());
+                }
             }
         }
     }
-    versions.sort_by(|left, right| right.1.cmp(&left.1));
-    Ok(versions.into_iter().map(|(version, _)| version).collect())
+    // 兜底：API 不可达时改读 latest.json（github.com 域名，无需 User-Agent）。
+    let manifest: serde_json::Value = client
+        .get("https://github.com/tao-999/lyra-tauri/releases/latest/download/latest.json")
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .json()
+        .await
+        .map_err(|error| error.to_string())?;
+    let version = manifest
+        .get("version")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "latest.json 缺少 version 字段".to_string())?;
+    if let (Some(candidate), Some(base)) = (parse_version(&version), current) {
+        if candidate > base {
+            return Ok(vec![version]);
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn parse_version(value: &str) -> Option<(u64, u64, u64)> {

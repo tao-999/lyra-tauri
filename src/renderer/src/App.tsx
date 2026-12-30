@@ -72,6 +72,7 @@ export default function App(): React.JSX.Element {
   const [installing, setInstalling] = useState(false)
   const [versionList, setVersionList] = useState<string[]>([])
   const [versionsLoading, setVersionsLoading] = useState(false)
+  const [versionsError, setVersionsError] = useState<string | null>(null)
   const [appVersion, setAppVersion] = useState('')
   const [projectWidth, setProjectWidth] = useState(() =>
     Number(localStorage.getItem('layout-project-width') || 260)
@@ -165,13 +166,20 @@ export default function App(): React.JSX.Element {
     if (!updateMenuOpen) return
     let active = true
     setVersionsLoading(true)
+    setVersionsError(null)
     void window.localAgent.app
       .getUpdateVersions()
       .then((versions) => {
-        if (active) setVersionList(versions)
+        if (active) {
+          setVersionList(versions)
+          setVersionsError(null)
+        }
       })
-      .catch(() => {
-        if (active) setVersionList([])
+      .catch((error) => {
+        if (active) {
+          setVersionList([])
+          setVersionsError(String(error))
+        }
       })
       .finally(() => {
         if (active) setVersionsLoading(false)
@@ -620,7 +628,10 @@ export default function App(): React.JSX.Element {
               {versionsLoading && (
                 <div className="update-version-empty">加载版本列表…</div>
               )}
-              {!versionsLoading && versionList.length === 0 && (
+              {!versionsLoading && versionsError && (
+                <div className="update-version-empty">{versionsError}</div>
+              )}
+              {!versionsLoading && !versionsError && versionList.length === 0 && (
                 <div className="update-version-empty">已是最新版本</div>
               )}
               {versionList.map((version) => (
