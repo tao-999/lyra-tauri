@@ -32,8 +32,6 @@ pub struct RepetitionDetection {
     pub kind: &'static str,
     /// "warning" = 疑似（观察不打断）；"interrupt" = 确认（截断生成）。
     pub level: &'static str,
-    pub sampled_tokens: usize,
-    pub ngram_size: usize,
     pub duplicate_ratio: f64,
     pub repeated_coverage: f64,
     /// 周期检测命中的周期长度（token 数）；非周期命中为 0。
@@ -339,8 +337,6 @@ impl StreamRepetitionGuard {
                         channel: self.channel,
                         kind: "repetition",
                         level: "interrupt",
-                        sampled_tokens: self.total_tokens,
-                        ngram_size: 0,
                         duplicate_ratio: 0.0,
                         repeated_coverage: 0.0,
                         period_tokens: period,
@@ -352,8 +348,6 @@ impl StreamRepetitionGuard {
                         channel: self.channel,
                         kind: "repetition",
                         level: "warning",
-                        sampled_tokens: self.total_tokens,
-                        ngram_size: 0,
                         duplicate_ratio: 0.0,
                         repeated_coverage: 0.0,
                         period_tokens: period,
@@ -398,8 +392,6 @@ impl StreamRepetitionGuard {
                             channel: self.channel,
                             kind: "semantic",
                             level: "interrupt",
-                            sampled_tokens: self.total_tokens,
-                            ngram_size: 0,
                             duplicate_ratio: best_overlap,
                             repeated_coverage: best_containment,
                             period_tokens: 0,
@@ -410,8 +402,6 @@ impl StreamRepetitionGuard {
                             channel: self.channel,
                             kind: "semantic",
                             level: "warning",
-                            sampled_tokens: self.total_tokens,
-                            ngram_size: 0,
                             duplicate_ratio: best_overlap,
                             repeated_coverage: best_containment,
                             period_tokens: 0,
@@ -488,8 +478,6 @@ impl StreamRepetitionGuard {
             channel: self.channel,
             kind: "repetition",
             level: "interrupt",
-            sampled_tokens: tokens.len(),
-            ngram_size: self.ngram_size,
             duplicate_ratio,
             repeated_coverage,
             period_tokens: 0,
@@ -762,10 +750,9 @@ mod tests {
                 let chunk: String = chars[start..end].iter().collect();
                 if let Some(signal) = guard.push(&chunk) {
                     signals.push(format!(
-                        "{}/{}@{}tok({:.0}%,period={})",
+                        "{}/{}({:.0}%,period={})",
                         signal.kind,
                         signal.level,
-                        signal.sampled_tokens,
                         signal.duplicate_ratio * 100.0,
                         signal.period_tokens
                     ));

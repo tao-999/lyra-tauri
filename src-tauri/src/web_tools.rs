@@ -1312,9 +1312,7 @@ pub async fn search_public_web(
 async fn parse_public_webpage_response(
     response: reqwest::Response,
     requested_url: &str,
-    max_chars_value: u64,
 ) -> Result<String, String> {
-        let max_chars = (max_chars_value.max(2000).min(30000)) as usize;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -1390,7 +1388,7 @@ pub async fn fetch_public_webpage(url_value: &str, max_chars_value: u64) -> Resu
     // 默认路径：隐藏 WebView 真实渲染（对齐用户直觉——百科/维基/新闻普遍
     // JS 渲染或风控壳页，直抓经常只拿到 4.4KB 挑战壳）。渲染失败再降级直抓。
     if !looks_like_pdf {
-        if let Ok(content) = render_public_webpage_locally(&url, max_chars_value).await {
+        if let Ok(content) = render_public_webpage_locally(&url).await {
             store_web_value("page", &cache_key, &content, 30 * 60 * 1000, 240);
             record_web_success(&url);
             return Ok(content);
@@ -1403,7 +1401,7 @@ pub async fn fetch_public_webpage(url_value: &str, max_chars_value: u64) -> Resu
             let disposition = response.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|value| value.to_str().ok()).unwrap_or("").to_lowercase();
             let final_url = response.url().as_str().to_string();
             let direct_was_pdf = paper_cache::is_pdf_web_response(&content_type, &disposition, &final_url, &url);
-            match parse_public_webpage_response(response, &url, max_chars_value).await {
+            match parse_public_webpage_response(response, &url).await {
                 Ok(content) => {
                     store_web_value("page", &cache_key, &content, 30 * 60 * 1000, 240);
                     record_web_success(&url);
@@ -1450,8 +1448,7 @@ pub fn set_app_handle(handle: &tauri::AppHandle) {
 /// 隐藏 WebView 真实渲染公开网页并解析正文（对齐 Electron 的 BrowserWindow 回退：
 /// loadURL → 20s 超时 → 450ms 稳定等待 → outerHTML → 文本化 → 销毁）。
 /// 需要 WebView2 runtime（Tauri 本身依赖它，主窗口同款）。
-async fn render_public_webpage_locally(url: &str, max_chars_value: u64) -> Result<String, String> {
-    use tauri::Manager;
+async fn render_public_webpage_locally(url: &str) -> Result<String, String> {
     let handle = web_app_handle_slot()
         .get()
         .ok_or_else(|| "无应用句柄（web_tools::set_app_handle 未注入）".to_string())?

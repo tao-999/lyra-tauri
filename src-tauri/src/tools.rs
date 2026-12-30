@@ -739,7 +739,7 @@ async fn tool_grep(root: &str, args: &Value, context_lines: usize) -> Result<Str
         // 旧版硬编码 take(200) 会让高频词（命中 500+）被迫分页续取，
         // 模型反复用相同/相近参数 grep，撞上重复调用签名被截断重发。
         let available: Vec<&Value> = results.iter().skip(offset).collect();
-        let mut budget_left = MAX_TOOL_OUTPUT.saturating_sub(400); // 留续取提示与论文缓存余量
+        let budget_left = MAX_TOOL_OUTPUT.saturating_sub(400); // 留续取提示与论文缓存余量
         let mut page: Vec<&Value> = Vec::new();
         let mut acc = 0usize;
         for candidate in &available {
@@ -1179,7 +1179,6 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     // 超时包装：子进程退出或超时后收割两个管道。
     // 让位检测（对齐 Electron guidanceWaitTimer 250ms 轮询）：命令运行期间
     // 用户补充消息到达时提前返回，命令继续后台跑，输出经后台队列送达。
-    let mut early_returned = false;
     let mut yield_result: Option<String> = None;
     // 让位时管道 reader 暂存：正常路径继续收割；让位路径不读（子进程没退出，
     // read_to_end 不返回），完整输出由后续 drain 从后台队列取。
@@ -1190,24 +1189,21 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
             Ok(result) => break result.map_err(|error| error.to_string())?,
             Err(_) => {
                 // 250ms 一轮：检查让位条件 + 超时上限。
-                if !early_returned {
-                    let request_id = current_progress_request_id();
-                    if take_terminal_yield(&request_id) {
-                        early_returned = true;
-                        // 让位：入队占位（命令还在跑，完整输出稍后由后台任务补送）。
-                        let background_output = format!(
-                            "退出码 -1（仍在后台运行）\n--- stdout ---\n(命令仍在运行，输出尚未结束)\n--- stderr ---\n(命令仍在运行，输出尚未结束)"
-                        );
-                        crate::tools::push_background_command_output(&request_id, background_output);
-                        let command_preview: String = command_text.chars().take(500).collect();
-                        let cwd_display = relative(root, &cwd);
-                        yield_result = Some(format!(
-                            "{{\"stillRunning\":true,\"command\":\"{}\",\"cwd\":\"{}\",\"note\":\"命令仍在后台运行（尚未结束）。用户补充消息已到达，主循环将先处理用户引导；命令输出将在结束后随后续消息送达。可先按用户新要求继续推理，或自行决定是否等待命令结果。\"}}",
-                            command_preview.replace('\\', "\\\\").replace('"', "\\\""),
-                            cwd_display
-                        ));
-                        break std::process::ExitStatus::default();
-                    }
+                let request_id = current_progress_request_id();
+                if take_terminal_yield(&request_id) {
+                    // 让位：入队占位（命令还在跑，完整输出稍后由后台任务补送）。
+                    let background_output = format!(
+                        "退出码 -1（仍在后台运行）\n--- stdout ---\n(命令仍在运行，输出尚未结束)\n--- stderr ---\n(命令仍在运行，输出尚未结束)"
+                    );
+                    crate::tools::push_background_command_output(&request_id, background_output);
+                    let command_preview: String = command_text.chars().take(500).collect();
+                    let cwd_display = relative(root, &cwd);
+                    yield_result = Some(format!(
+                        "{{\"stillRunning\":true,\"command\":\"{}\",\"cwd\":\"{}\",\"note\":\"命令仍在后台运行（尚未结束）。用户补充消息已到达，主循环将先处理用户引导；命令输出将在结束后随后续消息送达。可先按用户新要求继续推理，或自行决定是否等待命令结果。\"}}",
+                        command_preview.replace('\\', "\\\\").replace('"', "\\\""),
+                        cwd_display
+                    ));
+                    break std::process::ExitStatus::default();
                 }
                 if start.elapsed().as_millis() as u64 >= timeout_ms {
                     break Err(format!("命令超时（{timeout_ms} 毫秒）"))?;

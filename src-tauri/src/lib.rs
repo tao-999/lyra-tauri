@@ -101,7 +101,7 @@ async fn check_and_announce_update(app: &tauri::AppHandle, last_announced: &mut 
 
 pub fn run() {
     install_panic_log();
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
@@ -110,8 +110,7 @@ pub fn run() {
     // 生产在跑时 dev 会被当成“第二实例”直接退出。仅 release 启用单例锁，
     // dev 构建可与生产并存。
     #[cfg(not(debug_assertions))]
-    {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
                 // 第二实例携带的路径转交主实例：文件路径进待取队列并推送事件。
                 let paths: Vec<String> = argv
                     .iter()
@@ -128,7 +127,6 @@ pub fn run() {
                 }
             state::emit_event(app, "app:openPaths", json!(paths));
         }));
-    }
 
     builder
         .register_uri_scheme_protocol("local-file", |_app, request| {

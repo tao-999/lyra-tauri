@@ -2421,37 +2421,6 @@ pub fn trace_cut(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect::<String>().replace('\n', "⏎")
 }
 
-/// 抽样估算 token（对齐 estimateTextTokensSampled）：几 MB 文本按 stride 采样外推，
-/// 误差不到 0.1%，避免全量逐字符迭代的数十毫秒开销。
-pub fn estimate_text_tokens_sampled(value: &str) -> u64 {
-    const STRIDE: usize = 4096;
-    const WINDOW: usize = 256;
-    let chars: Vec<char> = value.chars().collect();
-    if chars.len() <= STRIDE * 2 {
-        return estimate_text_tokens(value);
-    }
-    let mut ascii = 0u64;
-    let mut other = 0u64;
-    let mut sampled = 0usize;
-    let mut start = 0usize;
-    while start + WINDOW <= chars.len() {
-        for ch in &chars[start..start + WINDOW] {
-            if *ch as u32 <= 127 {
-                ascii += 1;
-            } else {
-                other += 1;
-            }
-        }
-        sampled += WINDOW;
-        start += STRIDE;
-    }
-    if sampled == 0 {
-        return estimate_text_tokens(value);
-    }
-    let total = chars.len() as f64;
-    let per_sample = ascii as f64 / 4.0 + other as f64;
-    ((per_sample * total) / sampled as f64).ceil() as u64
-}
 
 /// assistant 消息携带的工具调用 id 清单（对齐 toolCallIds）。
 fn tool_call_ids(message: &Value) -> Vec<String> {
