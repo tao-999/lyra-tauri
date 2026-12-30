@@ -2061,16 +2061,16 @@ export function ChatPanel(): React.JSX.Element {
   const thinkingMode = conversation?.thinkingMode ?? 'auto'
   const reasoningEffort = conversation?.reasoningEffort ?? 'xhigh'
   const lmContextState = useMemo(() => {
-    // 取最新一条 contextState。分子（usedTokens）与分母（limitTokens）都取服务端同步值：
-    // 分母优先用 contextState 携带的 limitTokens（后端 model_limit_tokens 同值，与压缩
-    // 触发判定同源），渲染层配置值仅在服务端未给出时兑底——避免环与触发判定各用
-    // 一个分母，出现「环显示未到 85% 却触发压缩」的口径错位。
+    // 取最新一条 contextState。分子（usedTokens）取服务端实测值；分母（limitTokens）
+    // 取渲染层实时配置值（model.contextLength 或 maxContextLength），与后端
+    // model_limit_tokens 从请求模型读的字段同源。事件携带的 limitTokens 是上次请求
+    // 时刻的快照，设置改窗口后即过期，故仅作配置值为 0 时的兜底。
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const state = messages[index].contextState
       if (!state) continue
       const serverLimit = state.limitTokens || 0
       const currentModelLimit = model.contextLength || model.maxContextLength || 0
-      const limit = serverLimit > 0 ? serverLimit : currentModelLimit
+      const limit = currentModelLimit > 0 ? currentModelLimit : serverLimit
       if (limit > 0) {
         return {
           usedTokens: state.usedTokens,
