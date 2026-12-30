@@ -200,7 +200,7 @@ pub fn tool_definitions(names: &[String]) -> Value {
                 "type": "function",
                 "function": {
                     "name": "terminal",
-                    "description": "Runs one system command. On Windows the command is interpreted by PowerShell (single quotes are literal; use PowerShell syntax); elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                    "description": "Runs one system command. On Windows the command is interpreted by PowerShell directly - write the PowerShell script itself; do NOT wrap it in `powershell -Command` (an outer shell would expand $ variables before the inner PowerShell sees them). Single quotes are literal. Elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                     "parameters": {
                         "type": "object",
                         "properties": {
