@@ -200,7 +200,7 @@ pub fn tool_definitions(names: &[String]) -> Value {
                 "type": "function",
                 "function": {
                     "name": "terminal",
-                    "description": "Runs one system command (cmd /C), useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                    "description": "Runs one system command. On Windows the command is interpreted by PowerShell (single quotes are literal; use PowerShell syntax); elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -1110,44 +1110,38 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
         .unwrap_or(120_000);
     let head_lines = args.get("head_lines").and_then(Value::as_u64).map(|value| value.min(100_000) as usize);
     let tail_lines = args.get("tail_lines").and_then(Value::as_u64).map(|value| value.min(100_000) as usize);
-    // Windows：强制 cmd 切到 UTF-8 代码页，中文输出源头即 UTF-8，不再走 GBK 回退。
-    let exec_command = if cfg!(windows) {
-        format!("chcp 65001 >nul & {command}")
-    } else {
-        command.to_string()
-    };
-    // Windows spawn 方式：命令串写进临时 .bat 再 `cmd /C bat`，而不是
-    // `cmd /C "<命令串>"`。原因：tokio/Windows 的 CreateProcess 把参数串经
-    // list2cmdline 转义后传给 cmd，命令串里的双引号变成 `\"`，cmd /C 剥掉首尾
-    // 引号后 findstr/powershell 收到 `/c:\"...\"` 这类错位参数——实测含中文模式
-    // 或带引号绝对路径的命令全部 `FINDSTR: Cannot open`。写进 UTF-8 的 .bat 后
-    // cmd 逐行读取，中文模式与路径都按 65001 正确解码（实测 bat 方式命中、
-    // 单串方式 Cannot open）。非 Windows 维持 `sh -c` 原样。
-    let mut command = tokio::process::Command::new("cmd");
-    // CREATE_NO_WINDOW：不加时每次 AI 调 terminal 都会闪一下 cmd 黑窗。
+    // Windows：改用 PowerShell 执行。单引号字面量、百分号不展开、引号规则清晰，
+    // 根治 cmd 的百分号吞并、引号截断、批处理参数误解析。命令串前置 UTF-8 编码设置
+    // （.NET 按 UTF-8 解码原生命令输出，中文不走 GBK 回退），整体经 UTF-16LE base64
+    // 编码后由 -EncodedCommand 传入。base64 只含 A-Za-z0-9+/=，彻底绕开 CreateProcess
+    // 的 list2cmdline 引号转义问题（原 .bat 方案即为此而生）。非 Windows 维持 sh -c 原样。
+    let command_text = command.to_string();
     #[cfg(windows)]
-    crate::commands::no_console_window(&mut command);
-    #[cfg(windows)]
-    let bat_cleanup: Option<PathBuf> = {
-        let mut path = std::env::temp_dir();
-        path.push(format!("lyra-cmd-{}-{}.bat", std::process::id(), crate::state::now_ms()));
-        // UTF-8 写盘 + 首行 chcp 65001：bat 里的中文命令按 UTF-8 存，cmd 以
-        // 65001 代码页逐行执行，中文模式/路径不再经命令行转义链路。
-        let bat_body = format!("@echo off\r\nchcp 65001 >nul\r\n{exec_command}\r\n");
-        match std::fs::write(&path, bat_body.as_bytes()) {
-            Ok(_) => Some(path),
-            Err(_) => None,
+    let mut command = {
+        let script = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; {command}"
+        );
+        let mut bytes: Vec<u8> = Vec::with_capacity(script.len() * 2);
+        for unit in script.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
         }
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        let mut builder = tokio::process::Command::new("powershell.exe");
+        // CREATE_NO_WINDOW：不加时每次 AI 调 terminal 都会闪一下黑窗。
+        crate::commands::no_console_window(&mut builder);
+        builder
+            .arg("-NoProfile")
+            .arg("-NonInteractive")
+            .arg("-EncodedCommand")
+            .arg(encoded);
+        builder
     };
-    #[cfg(windows)]
-    match &bat_cleanup {
-        Some(path) => { command.arg("/C").arg(path); }
-        None => { command.arg("/C").arg(&exec_command); }
-    }
     #[cfg(not(windows))]
-    {
-        command.arg("-c").arg(&exec_command);
-    }
+    let mut command = {
+        let mut builder = tokio::process::Command::new("sh");
+        builder.arg("-c").arg(command);
+        builder
+    };
     command.current_dir(&cwd);
     // 命令环境（对齐 commandEnvironment）：Python 不缓冲 + 系统代理兜底。
     crate::commands::apply_command_environment(&mut command);
@@ -1205,7 +1199,7 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
                             "退出码 -1（仍在后台运行）\n--- stdout ---\n(命令仍在运行，输出尚未结束)\n--- stderr ---\n(命令仍在运行，输出尚未结束)"
                         );
                         crate::tools::push_background_command_output(&request_id, background_output);
-                        let command_preview: String = exec_command.chars().take(500).collect();
+                        let command_preview: String = command_text.chars().take(500).collect();
                         let cwd_display = relative(root, &cwd);
                         yield_result = Some(format!(
                             "{{\"stillRunning\":true,\"command\":\"{}\",\"cwd\":\"{}\",\"note\":\"命令仍在后台运行（尚未结束）。用户补充消息已到达，主循环将先处理用户引导；命令输出将在结束后随后续消息送达。可先按用户新要求继续推理，或自行决定是否等待命令结果。\"}}",
@@ -1274,12 +1268,6 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
     }
     if stdout.trim().is_empty() && stderr.trim().is_empty() {
         text.push_str("\n(无输出)");
-    }
-    // cmd 已退出，此刻删除临时 bat 才是安全的（让位提前返回的路径命令还在跑，
-    // 删不掉也不该删，残file交给系统 Temp 清理）。
-    #[cfg(windows)]
-    if let Some(path) = &bat_cleanup {
-        let _ = std::fs::remove_file(path);
     }
     Ok(truncate(&text))
 }
