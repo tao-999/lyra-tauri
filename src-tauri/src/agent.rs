@@ -9,7 +9,7 @@ use tauri::{AppHandle, State};
 
 use crate::state::{emit_event, now_ms, LiveAgentSession, AppState, AGENT_EVENT_BUFFER_LIMIT};
 
-const MAX_AGENT_ROUNDS: usize = 40;
+const MAX_AGENT_ROUNDS: usize = usize::MAX;
 
 /// 用户手改文件锁：requestId → (workspaceRoot, 绝对路径小写 → revision)。
 struct UserFileEditState {
@@ -1128,7 +1128,47 @@ async fn compact_before_next_model_request(
         "title": "正在整理上下文",
         "content": "当前任务仍需继续，正在把旧上下文段收束为新的任务状态摘要。"
     }));
-    match crate::llm::compact_context_epoch(model, messages, stop_flag).await {
+    // 整理请求流式期间同样上报实时进度：预填充/解码速率与 live 占用随帧刷新，
+    // 计数条不再冻结在压缩前的旧值（数据源与正常轮次同源：/metrics + /slots 轮询）。
+    // 展示口径叠加任务级基线（输入/输出/缓存累计）但不入账：整理请求的账由流尾 record_usage 一次性记。
+    let (prompt_base, output_base, cached_base) = tracker.compaction_display_base();
+    let limit_tokens_for_progress = tracker
+        .latest_context_state()
+        .and_then(|state| state.get("limitTokens"))
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .unwrap_or_else(|| crate::llm::model_limit_tokens(model));
+    let mut on_compaction_progress = move |usage: Value| {
+        let mut display = usage.clone();
+        if let Some(object) = display.as_object_mut() {
+            object.remove("_live_cached");
+        }
+        let round_prompt = display.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+        let round_completion = display.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
+        let round_cached = display.get("cachedPromptTokens").and_then(Value::as_u64).unwrap_or(0);
+        let prompt_total = round_prompt + prompt_base;
+        let completion_total = round_completion + output_base;
+        display["promptTokens"] = json!(prompt_total);
+        display["completionTokens"] = json!(completion_total);
+        display["totalTokens"] = json!(prompt_total + completion_total);
+        if round_cached + cached_base > 0 {
+            display["cachedPromptTokens"] = json!((round_cached + cached_base).min(prompt_total));
+        }
+        let prompt = usage.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
+        let completion = usage.get("completionTokens").and_then(Value::as_u64).unwrap_or(0);
+        emit_agent_event(app, state, request_id, json!({
+            "type": "context",
+            "usage": display,
+            "contextState": {
+                "usedTokens": prompt + completion,
+                "limitTokens": limit_tokens_for_progress,
+                "estimated": usage.get("estimated").and_then(Value::as_bool).unwrap_or(false),
+                "compacting": true,
+                "updatedAt": now_ms()
+            }
+        }));
+    };
+    match crate::llm::compact_context_epoch(model, messages, stop_flag, &mut on_compaction_progress).await {
         Ok((summary, usage, _archive)) => {
             tracker.record_usage(&usage);
             // 摘要只替换历史正文，保留全部 system 段（含 turn boundary），确保前缀缓存不分叉。
@@ -1175,23 +1215,24 @@ async fn compact_before_next_model_request(
         }
     }
     // finally：按压缩后的真实消息集刷新估算状态。
+    // limitTokens 兜底：latest 携带 0（历史缺陷）时回落到模型窗口，
+    // 保证圆环分母与压缩触发分母同源。
     let limit_tokens = tracker
         .latest_context_state()
         .and_then(|state| state.get("limitTokens"))
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .filter(|value| *value > 0)
+        .unwrap_or_else(|| crate::llm::model_limit_tokens(model));
+    // usedTokens：压缩前的实测值已失效，按压缩后的消息集估算真实占用，
+    // 标记 estimated，等下一次请求的 live 实测（≤250ms）覆盖。
+    let estimated_used = crate::llm::estimate_messages_context_tokens(messages);
     emit_agent_event(app, state, request_id, json!({
         "type": "context",
         "usage": tracker.visible_usage(),
         "contextState": {
-            // 上下文计数不估算：压缩后的新占用要等下一次请求的 live 实测（≤250ms）；
-            // 在那之前环停留上一次实测值。
-            "usedTokens": tracker
-                .latest_context_state()
-                .and_then(|state| state.get("usedTokens").cloned())
-                .unwrap_or_else(|| json!(0)),
+            "usedTokens": estimated_used,
             "limitTokens": limit_tokens,
-            "estimated": false,
+            "estimated": true,
             "compacting": false,
             "updatedAt": now_ms()
         }
@@ -1445,8 +1486,12 @@ async fn run_agent(
     let mut tracker = crate::llm::ContextTracker::new();
     // 开场基线：上一轮服务端实测 prompt/cached（真实值，非估算）。新消息第一轮
     // 瘦身/压缩判定与环显示都停留在它上面，本轮 live 实测到达后立即覆盖。
-    if let Some((base_prompt, base_cached, _)) = crate::llm::server_cache_baseline_for(&conversation_key) {
-        tracker.seed_measured_baseline(base_prompt, base_cached);
+    // 仅当本会话已有账本（同一会话延续）时才 seed：基线语义是「同一会话上一轮」，
+    // 新会话没有上一轮，沿用 cache.json 会让环开局停在高占用，制造旧上下文被带入的错觉。
+    if ledger_hit_for_trace {
+        if let Some((base_prompt, base_cached, _)) = crate::llm::server_cache_baseline_for(&conversation_key) {
+            tracker.seed_measured_baseline(base_prompt, base_cached);
+        }
     }
     // 上下文窗口溢出的客户端自救次数（对齐 contextWindowSlides）；成功一轮后归零。
     let mut context_window_slides = 0usize;
@@ -1853,7 +1898,7 @@ async fn run_agent(
             emit_agent_event(app, state, &request_id, json!({
                 "type": "status",
                 "title": "工具调用原地打转 · 截断重发",
-                "content": format!("{tool_name} 已连续 {count} 轮重复探测同一目标（第 {round}/{MAX_AGENT_ROUNDS} 轮）：{target}。本轮调用已截断丢弃、未执行；将在当前会话中原地重发并警告模型。")
+                "content": format!("{tool_name} 已连续 {count} 轮重复探测同一目标（第 {round} 轮）：{target}。本轮调用已截断丢弃、未执行；将在当前会话中原地重发并警告模型。")
             }));
             let recovery = format!(
                 "运行时状态快照：工具调用原地打转检测命中——{tool_name} 对同一目标（{target}）已连续 {count} 轮重复调用，本轮调用已被程序截断丢弃，未执行。\n警告：该目标已被充分探索，重复探测最多只能再带来一次新信息；请改变策略（换目标、换方法、合并已有结果），或基于已有结果直接给出结论收尾。"
@@ -2113,7 +2158,7 @@ async fn run_agent(
     crate::agent::emit_agent_event(app, state, &request_id, json!({
         "type": "status",
         "title": "工具轮次已用尽",
-        "content": format!("连续 {MAX_AGENT_ROUNDS} 轮工具调用后仍未产出最终回答（上限 {MAX_AGENT_ROUNDS} 轮）。可发送新消息让它基于已有证据继续作答，或调整任务描述。")
+        "content": format!("连续多轮工具调用后仍未产出最终回答。可发送新消息让它基于已有证据继续作答，或调整任务描述。")
     }));
     unregister_file_change_listener(&workspace_root, &request_id);
     // 工具执行链上下文清理：进度发射器 + 活跃 tool_call_id + 让位检查器。

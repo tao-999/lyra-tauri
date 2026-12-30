@@ -647,6 +647,16 @@ fn estimate_messages_context_tokens_single(message: &Value) -> u64 {
     total
 }
 
+/// 估算整个消息数组的上下文占用：压缩收尾后刷新上下文环用。
+/// 压缩前的实测值已失效，这里给出压缩后消息集的真实量级（估算），
+/// 下一次请求的 live 实测到达后覆盖。
+pub fn estimate_messages_context_tokens(messages: &[Value]) -> u64 {
+    messages
+        .iter()
+        .map(estimate_messages_context_tokens_single)
+        .sum()
+}
+
 /// 整理失败后的兑底（对齐 shrinkContextAfterCompactionFailure）：溢出先滑动，否则硬截断。
 pub fn shrink_context_after_compaction_failure(
     messages: &mut Vec<Value>,
@@ -681,6 +691,7 @@ pub async fn compact_context_epoch(
     model: &Value,
     messages: &[Value],
     stop_flag: Arc<AtomicBool>,
+    on_usage_progress: &mut (dyn FnMut(Value) + Send + '_),
 ) -> Result<(String, Value, String), String> {
     let limit_tokens = model_limit_tokens(model);
     let archive = serialize_context_epoch(messages);
@@ -725,7 +736,7 @@ pub async fn compact_context_epoch(
         None,
         &mut |_| {},
         &mut |_| {},
-        &mut |_| {},
+        on_usage_progress,
         &mut |_| {},
         "",
     )
@@ -804,6 +815,12 @@ impl ContextTracker {
             return latest.clone();
         }
         self.ledger.visible()
+    }
+
+    /// 整理请求流式期间的展示基线：任务级输入/输出/缓存命中的累计值。
+    /// 只读取不入账：整理请求的账由调用方在流尾用 record_usage 一次性记，避免双计。
+    pub fn compaction_display_base(&self) -> (u64, u64, u64) {
+        (self.round_prompt_base, self.round_output_base, self.round_cached_base)
     }
 
     /// 整理请求的 usage 直接入账（对齐 recordWebUsage(compacted.usage)，非增量）。
@@ -963,9 +980,17 @@ impl ContextTracker {
     }
 
     /// 把 on_usage_progress 产生的状态补上模型窗口上限（Electron 版在事件里带 limitTokens）。
-    pub fn with_limit(&self, mut state: Value, model: &Value) -> Value {
+    /// 同时回写 self.latest：压缩收尾/落盘读取 latest 时携带真实窗口值而非 0，
+    /// 保证圆环分母与压缩触发分母同源。
+    pub fn with_limit(&mut self, mut state: Value, model: &Value) -> Value {
+        let limit = model_limit_tokens(model);
         if let Some(object) = state.as_object_mut() {
-            object.insert("limitTokens".into(), json!(model_limit_tokens(model)));
+            object.insert("limitTokens".into(), json!(limit));
+        }
+        if let Some(latest) = self.latest.as_mut() {
+            if let Some(object) = latest.as_object_mut() {
+                object.insert("limitTokens".into(), json!(limit));
+            }
         }
         state
     }

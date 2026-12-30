@@ -469,6 +469,23 @@ function restoreConversationModel(
   }
 }
 
+// 激活模型与已保存自定义模型同 connectionId 时，以用户声明的上下文窗口（userContextLength）为准。
+// 会话历史与旧持久化状态可能仍残留过期窗口值；不对账会导致设置面板显示新窗口、而圆环与实际请求仍用旧值。
+function reconcileModelWithCustomModels(
+  model: ModelConfig,
+  customModels: ModelConfig[] | undefined
+): ModelConfig {
+  if (!model.connectionId) return model
+  const saved = customModels?.find((item) => item.connectionId === model.connectionId)
+  if (!saved?.userContextLength || saved.userContextLength <= 0) return model
+  return {
+    ...model,
+    userContextLength: saved.userContextLength,
+    contextLength: saved.userContextLength,
+    maxContextLength: saved.userContextLength
+  }
+}
+
 function blockTime(block: AgentExecutionBlock): number {
   if (block.type === 'operation') return block.completedAt ?? block.startedAt
   if (block.type === 'thinking' || block.type === 'tasks') return block.updatedAt
@@ -902,11 +919,12 @@ export const useAppStore = create<AppStore>()(
         }),
       setModel: (model) =>
         set((state) => {
-          const profiled = applyKnownRemoteModelProfile(model)
+          const profiled = applyKnownRemoteModelProfile(reconcileModelWithCustomModels(model, state.customModels))
           return {
             model: profiled,
             conversations: state.conversations.map((conversation) =>
-              conversation.id === state.activeConversationId
+              conversation.id === state.activeConversationId ||
+              (profiled.connectionId && conversation.model?.connectionId === profiled.connectionId)
                 ? { ...conversation, model: persistedModel(profiled), updatedAt: Date.now() }
                 : conversation
             )
@@ -915,13 +933,28 @@ export const useAppStore = create<AppStore>()(
       saveCustomModel: (model) =>
         set((state) => {
           const profiled = applyKnownRemoteModelProfile(model)
+          const customModels = [
+            ...state.customModels.filter(
+              (item) => item.connectionId !== profiled.connectionId
+            ),
+            { ...profiled, apiKey: undefined }
+          ]
           return {
-            customModels: [
-              ...state.customModels.filter(
-                (item) => item.connectionId !== profiled.connectionId
-              ),
-              { ...profiled, apiKey: undefined }
-            ]
+            customModels,
+            conversations: state.conversations.map((conversation) =>
+              conversation.model !== undefined &&
+              conversation.model.connectionId === profiled.connectionId
+                ? {
+                    ...conversation,
+                    model: reconcileModelWithCustomModels(conversation.model, customModels),
+                    updatedAt: Date.now()
+                  }
+                : conversation
+            ),
+            model:
+              state.model.connectionId === profiled.connectionId
+                ? reconcileModelWithCustomModels(state.model, customModels)
+                : state.model
           }
         }),
       deleteCustomModel: (connectionId) =>
@@ -985,7 +1018,7 @@ export const useAppStore = create<AppStore>()(
           id,
           title: '新会话',
           mode: 'agent',
-          model: persistedModel(currentModel),
+          model: reconcileModelWithCustomModels(persistedModel(currentModel), get().customModels),
           thinkingMode: 'auto',
           reasoningEffort: 'xhigh',
           skillIds: [],
@@ -1034,7 +1067,7 @@ export const useAppStore = create<AppStore>()(
           if (!conversation) return state
           return {
             activeConversationId,
-            model: restoreConversationModel(conversation, state.model)
+            model: reconcileModelWithCustomModels(restoreConversationModel(conversation, state.model), state.customModels)
           }
         }),
       deleteConversation: (id) => {
@@ -1054,7 +1087,7 @@ export const useAppStore = create<AppStore>()(
         set({
           conversations: remaining,
           activeConversationId: nextActiveConversationId,
-          model: restoreConversationModel(nextConversation, state.model)
+          model: reconcileModelWithCustomModels(restoreConversationModel(nextConversation, state.model), state.customModels)
         })
       },
       addMessage: (conversationId, message) =>
@@ -1183,10 +1216,13 @@ export const useAppStore = create<AppStore>()(
               : null
             return {
               ...conversation,
-              model: applyKnownRemoteModelProfile(
-                migratedModel && migratedModel.model
+              model: reconcileModelWithCustomModels(
+                applyKnownRemoteModelProfile(
+                  migratedModel && migratedModel.model
                   ? migratedModel
                   : persistedModel(state.model ?? defaultModel)
+                ),
+                state.customModels
               ),
               thinkingMode: conversation.thinkingMode ?? 'auto',
               reasoningEffort: conversation.reasoningEffort ?? 'xhigh'
@@ -1197,7 +1233,10 @@ export const useAppStore = create<AppStore>()(
           (conversation) => conversation.id === state.activeConversationId
         )
         state.model = applyKnownRemoteModelProfile(
-          restoreConversationModel(activeConversation, state.model ?? defaultModel)
+          reconcileModelWithCustomModels(
+            restoreConversationModel(activeConversation, state.model ?? defaultModel),
+            state.customModels
+          )
         )
         return state as AppStore
       },
