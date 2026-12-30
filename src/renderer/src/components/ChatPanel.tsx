@@ -3269,7 +3269,6 @@ export function ChatPanel(): React.JSX.Element {
                   onClick={() => {
                     void window.localAgent.app
                       .openConversationCache()
-                      .then((folder) => setActionNotice(`已打开会话缓存：${folder}`))
                       .catch((error) =>
                         setActionNotice(error instanceof Error ? error.message : String(error))
                       )

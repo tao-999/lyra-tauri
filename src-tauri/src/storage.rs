@@ -254,9 +254,18 @@ pub fn conversations_delete(state: tauri::State<AppState>, conversation_id: Stri
     Ok(true)
 }
 
-/// 打开会话缓存目录（app:openConversationCache）。
+/// 打开会话缓存目录（app:openConversationCache）：在资源管理器中打开缓存文件夹。
 #[tauri::command]
 pub fn app_open_conversation_cache(state: tauri::State<AppState>) -> Result<String, String> {
     fs::create_dir_all(&state.state_dir).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    {
+        // explorer 打开文件夹：不手动加引号（含空格时 Rust Command 自动加外层引号）。
+        let path_str = state.state_dir.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR);
+        std::process::Command::new("explorer")
+            .arg(path_str)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
     Ok(state.state_dir.display().to_string())
 }
