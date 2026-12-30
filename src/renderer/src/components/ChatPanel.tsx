@@ -48,7 +48,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import { Streamdown } from 'streamdown'
+import { Streamdown, defaultRehypePlugins } from 'streamdown'
 import Ansi from 'ansi-to-react'
 import { cjk } from '@streamdown/cjk'
 import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso'
@@ -461,7 +461,10 @@ const MarkdownContent = memo(function MarkdownContent({
       // 插件必须走 plugins 槽位：实测把 remark-math 直接塞 remarkPlugins prop 会
       // 顶掉 Streamdown 内置 remark 管线（remark-gfm 失效 → 表格塌成裸竖线）。
       plugins={{ cjk, math: streamdownMath }}
-      rehypePlugins={[rehypeHighlight]}
+      // rehypePlugins prop 会整体替换 Streamdown 内置链（raw/sanitize/undoubleClobber/harden），
+      // 只传 rehypeHighlight 会顶掉 rehype-raw → HTML 标签被转义成字面文本。
+      // 必须展开 defaultRehypePlugins 再追加，保住 HTML 渲染与 sanitize。
+      rehypePlugins={[...Object.values(defaultRehypePlugins), rehypeHighlight]}
       controls={false}
       components={{
         // Streamdown 的 components 索引签名比 React 内置元素宽松，
