@@ -578,6 +578,7 @@ export default function App(): React.JSX.Element {
           >
             {appVersion ? `v${appVersion}` : '…'}
             {updateInfo && <span className="titlebar-version-dot" />}
+            <span className="titlebar-version-caret">▾</span>
           </button>
           {updateMenuOpen && (
             <>

@@ -8685,6 +8685,10 @@ div.agent-command-terminal pre {
   background: rgba(139, 124, 246, 0.1);
   color: #c7c0ff;
 }
+.titlebar-version-caret {
+  font-size: 8px;
+  opacity: 0.75;
+}
 .titlebar-version-dot {
   width: 6px;
   height: 6px;
@@ -8694,7 +8698,8 @@ div.agent-command-terminal pre {
 }
 .update-menu {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
+  right: 0;
   z-index: 41;
   width: 240px;
   padding: 10px;
