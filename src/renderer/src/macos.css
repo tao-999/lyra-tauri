@@ -874,3 +874,8 @@ input[type='checkbox'], input[type='radio'] { accent-color:#d8d8d8; }
   border-color: transparent !important;
   box-shadow: none !important;
 }
+
+/* 版本号与更新下拉：macOS 主题覆盖。 */
+.titlebar-version { height: 28px; padding: 0 10px; border-radius: 7px; color: var(--mac-secondary); font-size: 11px; }
+.titlebar-version:hover { border-color: transparent; background: var(--mac-fill-hover); color: #fff; }
+.update-menu { border-color: rgba(255, 255, 255, 0.1); background: rgba(30, 34, 44, 0.96); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); }

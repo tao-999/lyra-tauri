@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Info, X } from 'lucide-react'
 import type {
   AgentEvent,
   AgentExecutionBlock,
   AgentFilePatch,
-  ChatMessage
+  ChatMessage,
+  UpdateAvailableInfo
 } from '../../shared/types'
 import { ActivityBar } from './components/ActivityBar'
 import { ChatPanel } from './components/ChatPanel'
@@ -66,7 +66,10 @@ function SettingsModalGate(): React.JSX.Element | null {
 export default function App(): React.JSX.Element {
   const workspaceRoot = useAppStore((state) => state.workspaceRoot)
   const workspaceRoots = useAppStore((state) => state.workspaceRoots)
-  const [aboutOpen, setAboutOpen] = useState(false)
+  const [updateMenuOpen, setUpdateMenuOpen] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState<UpdateAvailableInfo | null>(null)
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null)
+  const [installing, setInstalling] = useState(false)
   const [appVersion, setAppVersion] = useState('')
   const [projectWidth, setProjectWidth] = useState(() =>
     Number(localStorage.getItem('layout-project-width') || 260)
@@ -140,6 +143,31 @@ export default function App(): React.JSX.Element {
       active = false
     }
   }, [])
+
+  // 自动更新：订阅后端更新事件（后端已按版本去重）。
+  useEffect(() => {
+    const offAvailable = window.localAgent.app.onUpdateAvailable((info) => {
+      setUpdateInfo(info)
+    })
+    const offProgress = window.localAgent.app.onUpdateProgress((info) => {
+      setUpdateProgress(info.percent)
+    })
+    return () => {
+      offAvailable()
+      offProgress()
+    }
+  }, [])
+
+  // 点击版本下拉外部时关闭菜单（document 级监听，兼容两套主题的定位上下文）。
+  useEffect(() => {
+    if (!updateMenuOpen) return
+    const onDocMouseDown = (event: MouseEvent) => {
+      const target = event.target
+      if (target instanceof Element && !target.closest('.titlebar-update')) setUpdateMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return () => document.removeEventListener('mousedown', onDocMouseDown)
+  }, [updateMenuOpen])
 
   // 事件驱动上下文窗口：设置改窗口立即推送主进程，运行中的触发器 f(used, limit) 读活值。
   const modelContextLimit = useAppStore((state) => state.model.contextLength || state.model.maxContextLength || 0)
@@ -541,14 +569,65 @@ export default function App(): React.JSX.Element {
             </span>
           )}
         </div>
-        <button
-          className="titlebar-about"
-          type="button"
-          onClick={() => setAboutOpen(true)}
-          title="关于 Lyra"
-        >
-          <Info size={13} /> About
-        </button>
+        <div className="titlebar-update">
+          <button
+            className="titlebar-version"
+            type="button"
+            onClick={() => setUpdateMenuOpen((open) => !open)}
+            title="版本与更新"
+          >
+            {appVersion ? `v${appVersion}` : '…'}
+            {updateInfo && <span className="titlebar-version-dot" />}
+          </button>
+          {updateMenuOpen && (
+            <>
+              <div className="update-menu" role="menu">
+                <div className="update-menu-row">
+                  <span>当前版本</span>
+                  <strong>{appVersion ? `v${appVersion}` : '…'}</strong>
+                </div>
+                {updateInfo ? (
+                  <>
+                    <div className="update-menu-row">
+                      <span>可更新到</span>
+                      <strong>v{updateInfo.version}</strong>
+                    </div>
+                    {updateInfo.body ? (
+                      <p className="update-menu-notes">{updateInfo.body}</p>
+                    ) : null}
+                    <button
+                      className="update-menu-install"
+                      type="button"
+                      disabled={installing}
+                      onClick={() => {
+                        setInstalling(true)
+                        void window.localAgent.app
+                          .installUpdate()
+                          .then((ok) => {
+                            if (!ok) setInstalling(false)
+                          })
+                          .catch(() => setInstalling(false))
+                      }}
+                    >
+                      {installing
+                        ? updateProgress !== null
+                          ? `下载中 ${updateProgress}%`
+                          : '准备中…'
+                        : '安装更新'}
+                    </button>
+                    {installing && updateProgress !== null && (
+                      <div className="update-menu-progress">
+                        <div style={{ width: `${updateProgress}%` }} />
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="update-menu-row update-menu-latest">已是最新版本</div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </header>
       <div
         ref={appContentRef}
@@ -586,33 +665,6 @@ export default function App(): React.JSX.Element {
         <FileWorkspace />
       </div>
       <SettingsModalGate />
-      {aboutOpen && (
-        <div
-          className="about-modal-backdrop"
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget) setAboutOpen(false)
-          }}
-        >
-          <section className="about-modal" role="dialog" aria-modal="true" aria-label="关于 Lyra">
-            <button
-              className="about-close"
-              type="button"
-              onClick={() => setAboutOpen(false)}
-              title="关闭"
-            >
-              <X size={15} />
-            </button>
-
-            <h2>Lyra</h2>
-            <p>你的本地 AI 工作伙伴</p>
-            <dl>
-              <div><dt>版本</dt><dd>{appVersion || '读取中…'}</dd></div>
-              <div><dt>运行方式</dt><dd>本地优先</dd></div>
-              <div><dt>数据存储</dt><dd>仅保存在本机</dd></div>
-            </dl>
-          </section>
-        </div>
-      )}
       <ConfirmDialogHost />
     </div>
   )

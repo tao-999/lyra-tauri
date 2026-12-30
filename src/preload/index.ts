@@ -23,7 +23,9 @@ import type {
   ChatMessage,
   WorkspaceChangePayload,
   McpServerConfig,
-  McpServerSnapshot
+  McpServerSnapshot,
+  UpdateAvailableInfo,
+  UpdateProgressInfo
 } from '../shared/types'
 
 /** Tauri listen 的异步取消包装：立即返回同步退订函数。 */
@@ -177,7 +179,12 @@ const api = {
   app: {
     getVersion: () => invoke<string>('app_get_version'),
     openConversationCache: () => invoke<string>('app_open_conversation_cache'),
-    openExternal: (url: string) => invoke<boolean>('app_open_external', { url })
+    openExternal: (url: string) => invoke<boolean>('app_open_external', { url }),
+    installUpdate: () => invoke<boolean>('app_install_update'),
+    onUpdateAvailable: (callback: (info: UpdateAvailableInfo) => void) =>
+      subscribe<UpdateAvailableInfo>('app:updateAvailable', callback),
+    onUpdateProgress: (callback: (info: UpdateProgressInfo) => void) =>
+      subscribe<UpdateProgressInfo>('app:updateProgress', callback)
   },
   persistence: {
     get: (name: string) => invoke<string | null>('persistence_get', { name }),

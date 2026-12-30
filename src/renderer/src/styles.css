@@ -8659,3 +8659,88 @@ div.agent-command-terminal pre {
   background: rgba(255, 255, 255, 0.04);
   font-weight: 600;
 }
+
+/* —— 版本号与更新下拉（自动更新）—— */
+.titlebar-update {
+  position: relative;
+  margin-left: auto;
+  -webkit-app-region: no-drag;
+.titlebar-version {
+  display: inline-flex;
+  height: 25px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #838ea0;
+  cursor: pointer;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+.titlebar-version:hover {
+  border-color: rgba(139, 124, 246, 0.28);
+  background: rgba(139, 124, 246, 0.1);
+  color: #c7c0ff;
+.titlebar-version-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50 #6be08a;
+  box-shadow: 0 0 6px rgba(107, 224, 138, 0.8);
+.update-menu {
+  position: absolute;
+  top: calc(100 0;
+  z-index: 41;
+  width: 240px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: #171a22;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+.update-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 11px;
+  color: #838ea0;
+.update-menu-row strong {
+  color: #dfe4ed;
+  font-weight: 600;
+.update-menu-latest {
+  justify-content: center;
+  color: #6be08a;
+.update-menu-notes {
+  margin: 6px 2px;
+  max-height: 96px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #838ea0;
+.update-menu-install {
+  width: 100 6px;
+  padding: 6px 0;
+  border: 1px solid rgba(139, 124, 246, 0.35);
+  border-radius: 7px;
+  background: rgba(139, 124, 246, 0.14);
+  color: #c7c0ff;
+  cursor: pointer;
+  font-size: 11px;
+.update-menu-install:hover {
+  background: rgba(139, 124, 246, 0.24);
+.update-menu-install:disabled {
+  cursor: default;
+  opacity: 0.7;
+.update-menu-progress {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+.update-menu-progress > div {
+  height: 100 2px;
+  background: #8b7cf6;
+  transition: width 0.2s ease;
+}

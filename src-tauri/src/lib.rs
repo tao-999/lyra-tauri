@@ -66,11 +66,45 @@ fn install_panic_log() {
     }));
 }
 
+// —— 自动更新：定时检查（启动 + 每 60 秒）——
+
+/// 检查 GitHub 清单一次：发现新版本就推送 app:updateAvailable。
+/// `last_announced` 按版本去重，同一版本只推一次，避免前端通知每分钟重复弹出。
+/// 网络错误（离线、清单未发布）静默跳过，下一个 tick 重试。
+async fn check_and_announce_update(app: &tauri::AppHandle, last_announced: &mut Option<String>) {
+    use tauri_plugin_updater::UpdaterExt;
+    let Ok(updater) = app.updater() else {
+        return;
+    };
+    match updater.check().await {
+        Ok(Some(update)) => {
+            if last_announced.as_deref() == Some(update.version.as_str()) {
+                return;
+            }
+            *last_announced = Some(update.version.clone());
+            state::emit_event(
+                app,
+                "app:updateAvailable",
+                json!({
+                    "version": update.version,
+                    "currentVersion": update.current_version,
+                    "body": update.body.unwrap_or_default()
+                }),
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("[updater] check failed: {error}");
+        }
+    }
+}
+
 pub fn run() {
     install_panic_log();
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
 
     // 单例锁按应用标识符（com.lyra.app）识别：dev 构建与生产构建同标识，
     // 生产在跑时 dev 会被当成“第二实例”直接退出。仅 release 启用单例锁，
@@ -136,6 +170,19 @@ pub fn run() {
             // web_tools 无头渲染回退需要 AppHandle 创建隐藏窗口。
             web_tools::set_app_handle(app.handle());
             app.manage(app_state);
+            // 事件驱动更新检查：启动查一次，之后每 60 秒轮询。发现新版本推送
+            // app:updateAvailable（按版本去重），前端决定是否提示。
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                    let mut last_announced: Option<String> = None;
+                    loop {
+                        interval.tick().await;
+                        check_and_announce_update(&handle, &mut last_announced).await;
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -146,6 +193,7 @@ pub fn run() {
             app::window_minimize,
             app::window_toggle_maximize,
             app::window_close,
+            app::app_install_update,
             // 持久化与会话
             storage::persistence_get,
             storage::persistence_set,

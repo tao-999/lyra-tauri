@@ -589,3 +589,14 @@ export type McpServerSnapshot = {
   statuses: Record<string, McpServerStatus>
   tools: McpToolInfo[]
 }
+
+export type UpdateAvailableInfo = {
+  version: string
+  currentVersion: string
+  body: string
+}
+
+export type UpdateProgressInfo = {
+  version: string
+  percent: number
+}
