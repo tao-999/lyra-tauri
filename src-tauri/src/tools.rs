@@ -1121,9 +1121,21 @@ async fn tool_terminal(root: &str, args: &Value, terminal_shell: &str) -> Result
     let command_text = command.to_string();
     let mut command = match terminal_shell {
         "cmd" => {
+            // 方案 A：临时文件中转，绕开 list2cmdline 对内部引号的转义。
+            // 命令写入 .cmd 文件（裸引号原样保留），cmd 执行文件内容。
+            let temp_cmd = std::env::temp_dir().join(format!("lyra-cmd-{}-{}.cmd", std::process::id(), chrono::Utc::now().timestamp_millis()));
+            if let Err(e) = std::fs::write(&temp_cmd, &command_text) {
+                return Err(format!("写入临时 cmd 文件失败：{e}"));
+            }
             let mut builder = tokio::process::Command::new("cmd.exe");
             crate::commands::no_console_window(&mut builder);
-            builder.arg("/C").arg(&command_text);
+            builder.arg("/C").arg(&temp_cmd);
+            // 命令完成后删除临时文件（后台任务，不阻塞返回）。
+            let cleanup_path = temp_cmd.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let _ = std::fs::remove_file(&cleanup_path);
+            });
             builder
         }
         "bash" => {
