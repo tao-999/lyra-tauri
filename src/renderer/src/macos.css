@@ -113,7 +113,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .project-sidebar-head, .navigation-shell .panel-header { min-height: 54px; padding: 0 13px; border-bottom-color: rgba(255,255,255,.075); background: rgba(255,255,255,.018); }
 .eyebrow { color: var(--mac-tertiary); font-size: 10px; font-weight: 600; letter-spacing: .01em; }
 .project-root-path, .workspace-root-path { color: rgba(235,235,245,.52); }
-.project-tree, .search-results, .session-list, .skills-list, .token-model-list, .token-call-list { padding: 7px; }
+.project-tree, .search-results, .session-list, .token-model-list, .token-call-list { padding: 7px; }
 .tree-row, .session-row-main, .search-result { min-height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--mac-secondary); }
 .tree-row:hover, .session-row-main:hover, .search-result:hover { background: rgba(255,255,255,.085); color: #fff; }
 .navigation-shell .tree-row.selected, .navigation-shell .workspace-root-node.cwd > .tree-group > .tree-row:first-child, .session-row-main.active {

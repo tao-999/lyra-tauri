@@ -6109,6 +6109,12 @@ div.agent-command-terminal pre {
   gap: 10px;
 }
 
+/* 标题行内的图标按钮收紧到 22px，避免把标题行撑得比其它标题高。 */
+.settings-title-row .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
 .settings-title-main {
   display: flex;
   align-items: center;
