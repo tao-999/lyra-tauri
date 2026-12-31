@@ -1124,10 +1124,9 @@ async fn tool_terminal(root: &str, args: &Value, terminal_shell: &str) -> Result
             // 方案 A：临时文件中转，绕开 list2cmdline 对内部引号的转义。
             // 命令写入 .cmd 文件（裸引号原样保留），cmd 执行文件内容。
             let temp_cmd = std::env::temp_dir().join(format!("lyra-cmd-{}-{}.cmd", std::process::id(), chrono::Utc::now().timestamp_millis()));
-            // UTF-8 BOM：cmd.exe 识别 BOM 后按 UTF-8 读文件，中文不乱码。
-            let mut file_bytes: Vec<u8> = vec![0xEF, 0xBB, 0xBF];
-            file_bytes.extend_from_slice(command_text.as_bytes());
-            if let Err(e) = std::fs::write(&temp_cmd, &file_bytes) {
+            // GBK 编码：cmd.exe 按 OEM 代码页 936(GBK) 读文件，中文参数才能正确传递。
+            let (gbk_bytes, _, _) = encoding_rs::GBK.encode(&command_text);
+            if let Err(e) = std::fs::write(&temp_cmd, gbk_bytes.as_ref()) {
                 return Err(format!("写入临时 cmd 文件失败：{e}"));
             }
             let mut builder = tokio::process::Command::new("cmd.exe");
