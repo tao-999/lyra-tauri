@@ -1,7 +1,7 @@
 {
-  "version": "1.3.22",
-  "url": "https://github.com/tao-999/lyra-tauri/releases/download/v1.3.22/Lyra_1.3.22_x64-setup.exe",
-  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTUHl2OXFJQlU4TjNCQ0tEMlM1eWtJWDg2WjRNWEp0NWJtMU9McVo4TzU5bmZoaERtakkyZ1VmSk5FK3VTWXZDc29ySThOZkg0Yjd3RmluT0I3cmJXYllTYVlLcnRBTXdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjkzMDU2CWZpbGU6THlyYV8xLjMuMjJfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMy4yMgpNVmRZSUk4c2VYaGpIYUZySXhJbWFNRDMvTEZsUXZTMlo0NFhXM0JhWFJtRWpkSTU0ZnhlK2x4NDVGU1d4TzgwWFRiTmlvU2o5alhSS0tNYTZPYkFCZz09Cg==",
+  "version": "1.3.23",
+  "url": "https://github.com/tao-999/lyra-tauri/releases/download/v1.3.23/Lyra_1.3.23_x64-setup.exe",
+  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTUHl2OXFJQlU4Tnh5aWM3dEp1TjNSdFRPeUF0YnFTN1J5VU1qN3VRYStzd0YwWmV4QkdNZk5CK1ByelgzaFNIMnJ6Um5MMk9GWisyN3ZHazVFMk1NMGhLK1k0aWZHQmdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA1MDA3CWZpbGU6THlyYV8xLjMuMjNfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMy4yMwplbHBQelJOS2w3MWRTY0ZoQ0pkMFVLSVd2THRMTytmNHNaRlBCRE1ybS8xYzJiWjhhSGdzZXh4clppS2dab3pQbDVwN1h2TjYzL0p5UFlmS1AxR09EUT09Cg==",
   "platform": "win64",
-  "notes": "Terminal 选择模块（cmd/pwsh7/bash）+ cmd 临时文件 GBK 编码修复"
+  "notes": "CMD 模式根源禁用 powershell/pwsh（描述强化 + 执行层硬拦截）"
 }
