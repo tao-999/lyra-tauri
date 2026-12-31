@@ -1254,7 +1254,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             </div>
           </div>
           <div className="settings-autosave-status">
-            实时保存，下一轮对话立即生效 <CheckCircle2 size={13} className="autosave-check" />
+            <CheckCircle2 size={13} className="autosave-check" />
           </div>
         </div>
 
