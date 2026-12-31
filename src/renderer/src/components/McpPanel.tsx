@@ -551,7 +551,7 @@ export default function McpPanel({ onClose, embedded = false }: McpPanelProps): 
         <div className="settings-title-row">
           <div>
             <h3>
-              <Plug size={15} className="accent-icon" /> MCP 服务
+              MCP 服务
             </h3>
             <p>通过 Model Context Protocol 接入外部工具服务；已连接服务的工具会自动注入 Agent 使用。</p>
           </div>
