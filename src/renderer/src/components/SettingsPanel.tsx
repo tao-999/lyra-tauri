@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
   Bot,
@@ -574,6 +574,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
   const deleteCustomModel = useAppStore((state) => state.deleteCustomModel)
   const globalInstructions = useAppStore((state) => state.globalInstructions)
   const setGlobalInstructions = useAppStore((state) => state.setGlobalInstructions)
+  const instructionsRef = useRef<HTMLTextAreaElement | null>(null)
   const messagePrefix = useAppStore((state) => state.messagePrefix)
   const setMessagePrefix = useAppStore((state) => state.setMessagePrefix)
   const modelParams = useAppStore((state) => state.modelParams)
@@ -618,6 +619,14 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
     const timer = window.setInterval(() => void discover(), 10000)
     return () => window.clearInterval(timer)
   }, [])
+
+  // 全局指令输入框默认一行高，随内容自动撑开/收回。
+  useEffect(() => {
+    const node = instructionsRef.current
+    if (!node) return
+    node.style.height = 'auto'
+    node.style.height = `${node.scrollHeight}px`
+  }, [globalInstructions])
 
   // ── 图片生成（ComfyUI）：与图片模式共用同一套 store 字段。
   // generate_image 工具始终对 Chat/Agent 开放，选中工作流属于软件层配置。──
@@ -1115,8 +1124,9 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             </div>
           </div>
           <textarea
+            ref={instructionsRef}
             className="instructions-editor"
-            rows={9}
+            rows={1}
             value={globalInstructions}
             onChange={(event) => setGlobalInstructions(event.target.value)}
             placeholder="例如：始终使用简体中文；修改文件前先阅读项目规则；回答保持简洁……"
