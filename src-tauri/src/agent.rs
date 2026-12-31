@@ -557,10 +557,10 @@ fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
             let size_mode = workflow.get("sizeMode").and_then(Value::as_str).unwrap_or_default();
             let size_text = if size_mode == "aspect_ratio" {
                 if ratio_options.is_empty() {
-                    "Output size is controlled by an aspect-ratio selector node; pass aspect_ratio (and optionally megapixels) to choose the output size, and aspect_ratio MUST be one of the allowed values listed above — never invent a ratio.".to_string()
+                    "Output size is controlled by an aspect-ratio selector node; pass aspect_ratio and megapixels to choose the output size, and aspect_ratio MUST be one of the allowed values listed above — never invent a ratio.".to_string()
                 } else {
                     format!(
-                        "Output size is controlled by an aspect-ratio selector node whose ONLY allowed aspect_ratio values are: {}; pass aspect_ratio (and optionally megapixels) to choose the output size, and aspect_ratio MUST be one of the allowed values listed above — never invent a ratio.",
+                        "Output size is controlled by an aspect-ratio selector node whose ONLY allowed aspect_ratio values are: {}; pass aspect_ratio and megapixels to choose the output size, and aspect_ratio MUST be one of the allowed values listed above — never invent a ratio.",
                         ratio_options.join(", ")
                     )
                 }
@@ -589,7 +589,7 @@ fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
         "aspect_ratio is a REQUIRED parameter; you must always provide it on every call, choosing one of the allowed values; "
     };
     let description = format!(
-        "Generates images with the local ComfyUI service. {workflow_info} prompts is required: an array of strings where each element is one complete English Prompt (subject, style, lighting, composition details) and produces one image; when the user asks for multiple images, pass multiple array elements — line breaks inside a single element are allowed and kept as part of that Prompt. The aspect ratio, orientation (landscape/portrait/square) and resolution are controlled ONLY by the aspect_ratio parameter — never describe them with words inside the prompt text (do not write \"landscape\", \"portrait\", \"wide\", \"16:9\" or any ratio/orientation wording in prompts); put every such requirement into aspect_ratio instead. {ratio_required_text}megapixels, steps and model are optional per-call overrides: aspect_ratio accepts common ratios such as 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9; when the user explicitly asks for a specific ratio, pass that ratio, and when the user does not specify one, always pass aspect_ratio as \"1:1\" explicitly — never omit it and never infer or guess a ratio from the prompt content, because the workflow JSON may have a non-square ratio saved as its own default; megapixels is the total pixel budget, e.g. 1 for 1MP or 4 for 4MP (default 1); steps overrides sampling steps ONLY when the user explicitly requests a specific step count — the workflow default is the recommended value, never change it on your own; model overrides the checkpoint name. Generated images are shown to the user automatically; the tool result only returns saved file names."
+        "Generates images with the local ComfyUI service. {workflow_info} prompts is required: an array of strings where each element is one complete English Prompt (subject, style, lighting, composition details) and produces one image; when the user asks for multiple images, pass multiple array elements — line breaks inside a single element are allowed and kept as part of that Prompt. The aspect ratio, orientation (landscape/portrait/square) and resolution are controlled ONLY by the aspect_ratio parameter — never describe them with words inside the prompt text (do not write \"landscape\", \"portrait\", \"wide\", \"16:9\" or any ratio/orientation wording in prompts); put every such requirement into aspect_ratio instead. {ratio_required_text}megapixels must always be passed on every call; steps and model are optional per-call overrides: aspect_ratio accepts common ratios such as 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9; when the user explicitly asks for a specific ratio, pass that ratio, and when the user does not specify one, always pass aspect_ratio as \"1:1\" explicitly — never omit it and never infer or guess a ratio from the prompt content, because the workflow JSON may have a non-square ratio saved as its own default; megapixels is the total pixel budget, e.g. 1 for 1MP or 4 for roughly 2048x2048; always pass it on every call, and when the user does not specify a resolution, pass 1 explicitly (never omit it); steps overrides sampling steps ONLY when the user explicitly requests a specific step count — the workflow default is the recommended value, never change it on your own; model overrides the checkpoint name. Generated images are shown to the user automatically; the tool result only returns saved file names."
     );
     let mut required: Vec<Value> = vec![json!("prompts")];
     if !ratio_options.is_empty() {
@@ -619,7 +619,7 @@ fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
                     "aspect_ratio": aspect_ratio_property,
                     "megapixels": {
                         "type": "number",
-                        "description": "Optional total pixel budget in megapixels, e.g. 1 for 1024x1024-class output, 4 for roughly 2048x2048; default 1"
+                        "description": "Total pixel budget in megapixels, e.g. 1 for 1024x1024-class output, 4 for roughly 2048x2048; always pass it on every call; when the user does not specify a resolution, pass 1 explicitly (never omit it)"
                     },
                     "steps": {
                         "type": "number",

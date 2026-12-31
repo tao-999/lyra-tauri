@@ -2,7 +2,7 @@
   "name": "lyra-tauri",
   "productName": "Lyra",
   "private": true,
-  "version": "1.3.23",
+  "version": "1.3.24",
   "description": "Lyra｜你的本地 AI 伙伴（Tauri 版）",
   "type": "module",
   "scripts": {
