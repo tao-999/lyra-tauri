@@ -1132,7 +1132,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             placeholder="例如：始终使用简体中文；修改文件前先阅读项目规则；回答保持简洁……"
           />
           <div className="settings-autosave-status">
-            <CheckCircle2 size={13} /> 实时保存，立即对后续请求生效
+            实时保存，立即对后续请求生效 <CheckCircle2 size={13} className="autosave-check" />
           </div>
         </div>
 
@@ -1254,7 +1254,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             </div>
           </div>
           <div className="settings-autosave-status">
-            <CheckCircle2 size={13} /> 实时保存，下一轮对话立即生效
+            实时保存，下一轮对话立即生效 <CheckCircle2 size={13} className="autosave-check" />
           </div>
         </div>
 
@@ -1327,7 +1327,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               </h3>
               {comfyInspection && (
                 <div className="settings-autosave-status">
-                  <CheckCircle2 size={13} /> {comfyInspection.message}
+                  {comfyInspection.message} <CheckCircle2 size={13} className="autosave-check" />
                 </div>
               )}
             </div>

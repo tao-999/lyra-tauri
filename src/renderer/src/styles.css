@@ -6618,6 +6618,11 @@ div.agent-command-terminal pre {
   font-size: 10px;
 }
 
+/* 已生效状态图标用绿色，放在文字后面表示连上。 */
+.settings-autosave-status .autosave-check {
+  color: #72c99a;
+}
+
 .editor-tab {
   user-select: none;
 }
