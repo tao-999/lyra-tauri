@@ -1143,7 +1143,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             </div>
           </div>
           <label className="field-label">
-            前缀内容（留空则不添加）
             <input
               autoComplete="off"
               spellCheck={false}
