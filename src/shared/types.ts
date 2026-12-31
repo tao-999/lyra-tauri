@@ -123,6 +123,8 @@ export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
 
 export type AgentPermissionMode = 'smart' | 'root'
 
+export type TerminalShell = 'cmd' | 'pwsh7' | 'bash'
+
 export type AgentStep = {
   id: string
   title: string
@@ -388,6 +390,7 @@ export type AgentStartRequest = {
   skills: SkillDefinition[]
   attachments: ChatAttachment[]
   permissionMode: AgentPermissionMode
+  terminalShell: TerminalShell
   /** 会话历史 grep 工具开关：历史恒随上下文连续携带，开启后模型可额外 grep 归档。 */
   historyEnabled?: boolean
   contextMessages: ChatContextMessage[]

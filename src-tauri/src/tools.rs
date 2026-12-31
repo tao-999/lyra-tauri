@@ -127,7 +127,7 @@ fn relative_to(base: &Path, path: &Path) -> String {
 }
 
 /// OpenAI tools 数组：按名称过滤，供 chat/agent 按权限模式裁剪。
-pub fn tool_definitions(names: &[String]) -> Value {
+pub fn tool_definitions(names: &[String], terminal_shell: &str) -> Value {
     let mut tools = Vec::new();
     for name in names {
         let definition = match name.as_str() {
@@ -196,25 +196,32 @@ pub fn tool_definitions(names: &[String]) -> Value {
                     }
                 }
             }),
-            "terminal" => json!({
-                "type": "function",
-                "function": {
-                    "name": "terminal",
-                    "description": "Runs one system command. On Windows the command runs in Windows PowerShell 7 (pwsh.exe): you are already inside a PowerShell 7 console, so write the command directly in PowerShell 7 syntax, exactly as you would type it at a pwsh prompt. Elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "command": { "type": "string", "description": "Command to run" },
-                            "cd": { "type": "string", "description": "Working directory, workspace-relative or absolute; defaults to the workspace root" },
-                            "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Optional timeout in milliseconds; default 120000, at most 600000" },
-                            "head_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the first N output lines to the model" },
-                            "tail_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the last N output lines; when both are set, the head and tail segments are kept with the omitted middle annotated" },
-                            "confirm_with_user": { "type": "boolean", "description": "Smart tier: set true when you judge this command needs user confirmation (deleting or overwriting data, or the intent is unclear); omit or false runs directly. Root tier: commands run directly." }
-                        },
-                        "required": ["command"]
+            "terminal" => {
+                let desc = match terminal_shell {
+                    "cmd" => "Runs one system command. The command runs in Windows cmd.exe: write the command directly in cmd syntax. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                    "bash" => "Runs one system command. The command runs in bash: write the command directly in bash syntax. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                    _ => "Runs one system command. On Windows the command runs in Windows PowerShell 7 (pwsh.exe): you are already inside a PowerShell 7 console, so write the command directly in PowerShell 7 syntax, exactly as you would type it at a pwsh prompt. Elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                };
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": "terminal",
+                        "description": desc,
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "command": { "type": "string", "description": "Command to run" },
+                                "cd": { "type": "string", "description": "Working directory, workspace-relative or absolute; defaults to the workspace root" },
+                                "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Optional timeout in milliseconds; default 120000, at most 600000" },
+                                "head_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the first N output lines to the model" },
+                                "tail_lines": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Optional: return only the last N output lines; when both are set, the head and tail segments are kept with the omitted middle annotated" },
+                                "confirm_with_user": { "type": "boolean", "description": "Smart tier: set true when you judge this command needs user confirmation (deleting or overwriting data, or the intent is unclear); omit or false runs directly. Root tier: commands run directly." }
+                            },
+                            "required": ["command"]
+                        }
                     }
-                }
-            }),
+                })
+            },
             "search_web" => json!({
                 "type": "function",
                 "function": {
@@ -1090,7 +1097,7 @@ fn truncate_output_by_lines(output: &str, head_lines: Option<usize>, tail_lines:
     }
 }
 
-async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
+async fn tool_terminal(root: &str, args: &Value, terminal_shell: &str) -> Result<String, String> {
     let command = args.get("command").and_then(Value::as_str).ok_or("缺少 command")?;
     let cwd_arg = args
         .get("cd")
@@ -1110,37 +1117,48 @@ async fn tool_terminal(root: &str, args: &Value) -> Result<String, String> {
         .unwrap_or(120_000);
     let head_lines = args.get("head_lines").and_then(Value::as_u64).map(|value| value.min(100_000) as usize);
     let tail_lines = args.get("tail_lines").and_then(Value::as_u64).map(|value| value.min(100_000) as usize);
-    // Windows：改用 PowerShell 执行。单引号字面量、百分号不展开、引号规则清晰，
-    // 根治 cmd 的百分号吞并、引号截断、批处理参数误解析。命令串前置 UTF-8 编码设置
-    // （.NET 按 UTF-8 解码原生命令输出，中文不走 GBK 回退），整体经 UTF-16LE base64
-    // 编码后由 -EncodedCommand 传入。base64 只含 A-Za-z0-9+/=，彻底绕开 CreateProcess
-    // 的 list2cmdline 引号转义问题（原 .bat 方案即为此而生）。非 Windows 维持 sh -c 原样。
+    // 根据用户选择的 terminal shell 执行命令。
     let command_text = command.to_string();
-    #[cfg(windows)]
-    let mut command = {
-        let script = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; {command}"
-        );
-        let mut bytes: Vec<u8> = Vec::with_capacity(script.len() * 2);
-        for unit in script.encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
+    let mut command = match terminal_shell {
+        "cmd" => {
+            let mut builder = tokio::process::Command::new("cmd.exe");
+            crate::commands::no_console_window(&mut builder);
+            builder.arg("/C").arg(&command_text);
+            builder
         }
-        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        let mut builder = tokio::process::Command::new("pwsh.exe");
-        // CREATE_NO_WINDOW：不加时每次 AI 调 terminal 都会闪一下黑窗。
-        crate::commands::no_console_window(&mut builder);
-        builder
-            .arg("-NoProfile")
-            .arg("-NonInteractive")
-            .arg("-EncodedCommand")
-            .arg(encoded);
-        builder
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut builder = tokio::process::Command::new("sh");
-        builder.arg("-c").arg(command);
-        builder
+        "bash" => {
+            let mut builder = tokio::process::Command::new("bash");
+            builder.arg("-c").arg(&command_text);
+            builder
+        }
+        // 默认 pwsh7（Windows）或 sh（非 Windows）
+        _ => {
+            #[cfg(windows)]
+            {
+                let script = format!(
+                    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; {command_text}"
+                );
+                let mut bytes: Vec<u8> = Vec::with_capacity(script.len() * 2);
+                for unit in script.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+                let mut builder = tokio::process::Command::new("pwsh.exe");
+                crate::commands::no_console_window(&mut builder);
+                builder
+                    .arg("-NoProfile")
+                    .arg("-NonInteractive")
+                    .arg("-EncodedCommand")
+                    .arg(encoded);
+                builder
+            }
+            #[cfg(not(windows))]
+            {
+                let mut builder = tokio::process::Command::new("sh");
+                builder.arg("-c").arg(&command_text);
+                builder
+            }
+        }
     };
     command.current_dir(&cwd);
     // 命令环境（对齐 commandEnvironment）：Python 不缓冲 + 系统代理兜底。
@@ -2181,6 +2199,7 @@ pub async fn execute_tool_with_sources(
     args: &Value,
     allowed_hosts: &[String],
     history_archive: &[Value],
+    terminal_shell: &str,
 ) -> Result<String, String> {
     let mut args = normalize_tool_args(name, args);
     // 旧工具名兼容（对齐 agent.ts legacyToolNameHints + text-edits.ts legacyWriteToolCall）：
@@ -2213,7 +2232,7 @@ pub async fn execute_tool_with_sources(
         "list_directory" => tool_list_directory(root, &args),
         "find_path" => tool_find_path(root, &args),
         "grep" => tool_grep(root, &args, 1).await,
-        "terminal" => tool_terminal(root, &args).await,
+        "terminal" => tool_terminal(root, &args, terminal_shell).await,
         "search_web" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
             let max_results = args.get("max_results").and_then(Value::as_u64).unwrap_or(6);

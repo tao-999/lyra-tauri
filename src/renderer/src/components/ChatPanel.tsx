@@ -1962,6 +1962,7 @@ export function ChatPanel(): React.JSX.Element {
   const modelParams = useAppStore((state) => state.modelParams)
   const skills = useAppStore((state) => state.skills)
   const agentPermissionMode = useAppStore((state) => state.agentPermissionMode)
+  const terminalShell = useAppStore((state) => state.terminalShell)
   const setAgentPermissionMode = useAppStore((state) => state.setAgentPermissionMode)
   const agentApprovals = useAppStore((state) => state.agentApprovals)
   const setAgentApproval = useAppStore((state) => state.setAgentApproval)
@@ -2846,6 +2847,7 @@ export function ChatPanel(): React.JSX.Element {
         skills: selectedSkills,
         attachments: requestAttachments,
         permissionMode: agentPermissionMode,
+        terminalShell,
         historyEnabled,
         contextMessages: contextHistory.recent,
         historyArchive: contextHistory.archive,

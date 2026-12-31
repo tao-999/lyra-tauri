@@ -1287,6 +1287,11 @@ async fn run_agent(
         .and_then(Value::as_str)
         .unwrap_or("smart")
         .to_string();
+    let terminal_shell = request
+        .get("terminalShell")
+        .and_then(Value::as_str)
+        .unwrap_or("pwsh7")
+        .to_string();
     // 消息数组（对齐 agent.ts runAgent）：system + completed 包装历史 + turn boundary
     // + <current_task> 尾部任务消息。objective 必须作为最后一条 user 消息出现，
     // 否则模型看到的对话结尾仍是上一轮旧请求，会回答历史问题。
@@ -1442,7 +1447,7 @@ async fn run_agent(
         .collect();
     tool_names.push("generate_image".to_string());
     tool_names.push("update_tasks".to_string());
-    let mut tools: Vec<Value> = crate::tools::tool_definitions(&tool_names)
+    let mut tools: Vec<Value> = crate::tools::tool_definitions(&tool_names, &terminal_shell)
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -2086,14 +2091,14 @@ async fn run_agent(
                 // 用户手改锁：写入前检查，被锁文件拒绝并提示重读。
                 match args.get("path").and_then(Value::as_str) {
                     Some(path) => match check_user_edit_lock(&workspace_root, path) {
-                        Ok(()) => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await,
+                        Ok(()) => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive, &terminal_shell).await,
                         Err(error) => Err(error),
                     },
-                    None => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await,
+                    None => crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive, &terminal_shell).await,
                 }
             } else if name == "read_file" {
                 // 重读成功后解除该文件的手改锁（对齐 acknowledgeUserFileEditLock）。
-                let output = crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await;
+                let output = crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive, &terminal_shell).await;
                 if output.is_ok() {
                     if let Some(path) = args.get("path").and_then(Value::as_str) {
                         acknowledge_user_edit_lock(&workspace_root, path);
@@ -2106,7 +2111,7 @@ async fn run_agent(
                 if let Some(path) = args.get("path").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
                     note_expected_user_edit(&workspace_root, path);
                 }
-                crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive).await
+                crate::tools::execute_tool_with_sources(&workspace_root, &name, &args, &allowed_hosts, &history_archive, &terminal_shell).await
             };
 
             let (ok, content) = match output {

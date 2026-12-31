@@ -16,6 +16,7 @@ import type {
   PersistedConversation,
   ReasoningEffort,
   SkillDefinition,
+  TerminalShell,
   ThinkingMode,
   TokenUsageRecord
 } from '../../shared/types'
@@ -242,6 +243,7 @@ type AppStore = {
   modelParams: ModelSamplingParams
   skills: SkillDefinition[]
   agentPermissionMode: AgentPermissionMode
+  terminalShell: TerminalShell
   confirmCreateDelete: boolean
   agentApprovals: Record<string, AgentApproval>
   agentCheckpoints: AgentCheckpoint[]
@@ -286,6 +288,7 @@ type AppStore = {
   setModelParams: (params: ModelSamplingParams) => void
   setSkills: (skills: SkillDefinition[]) => void
   setAgentPermissionMode: (mode: AgentPermissionMode) => void
+  setTerminalShell: (shell: TerminalShell) => void
   setConfirmCreateDelete: (enabled: boolean) => void
   setAgentApproval: (requestId: string, approval: AgentApproval | null) => void
   addAgentCheckpoint: (checkpoint: AgentCheckpoint) => void
@@ -367,6 +370,7 @@ const projectPersistedState = createReferenceMemoizedProjection(
     state.modelParams,
     state.skills,
     state.agentPermissionMode,
+    state.terminalShell,
     state.confirmCreateDelete,
     state.tokenUsageRecords,
     state.comfyBaseUrl,
@@ -400,6 +404,7 @@ const projectPersistedState = createReferenceMemoizedProjection(
     modelParams: state.modelParams,
     skills: state.skills,
     agentPermissionMode: state.agentPermissionMode,
+    terminalShell: state.terminalShell,
     confirmCreateDelete: state.confirmCreateDelete,
     tokenUsageRecords: state.tokenUsageRecords,
     comfyBaseUrl: state.comfyBaseUrl,
@@ -631,6 +636,7 @@ export const useAppStore = create<AppStore>()(
       modelParams: defaultModelParams,
       skills: [],
       agentPermissionMode: 'smart',
+      terminalShell: 'pwsh7',
       confirmCreateDelete: true,
       agentApprovals: {},
       agentCheckpoints: [],
@@ -970,6 +976,7 @@ export const useAppStore = create<AppStore>()(
       setModelParams: (modelParams) => set({ modelParams }),
       setSkills: (skills) => set({ skills }),
       setAgentPermissionMode: (agentPermissionMode) => set({ agentPermissionMode }),
+      setTerminalShell: (terminalShell) => set({ terminalShell }),
       setConfirmCreateDelete: (confirmCreateDelete) => set({ confirmCreateDelete }),
       setAgentApproval: (requestId, approval) =>
         set((state) => {

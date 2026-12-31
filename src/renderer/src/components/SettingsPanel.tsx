@@ -574,6 +574,8 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
   const deleteCustomModel = useAppStore((state) => state.deleteCustomModel)
   const globalInstructions = useAppStore((state) => state.globalInstructions)
   const setGlobalInstructions = useAppStore((state) => state.setGlobalInstructions)
+  const terminalShell = useAppStore((state) => state.terminalShell)
+  const setTerminalShell = useAppStore((state) => state.setTerminalShell)
   const instructionsRef = useRef<HTMLTextAreaElement | null>(null)
   const messagePrefix = useAppStore((state) => state.messagePrefix)
   const setMessagePrefix = useAppStore((state) => state.setMessagePrefix)
@@ -1131,6 +1133,28 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             onChange={(event) => setGlobalInstructions(event.target.value)}
             placeholder="例如：始终使用简体中文；修改文件前先阅读项目规则；回答保持简洁……"
           />
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-title-row">
+            <div>
+              <h3>Terminal</h3>
+            </div>
+          </div>
+          <div className="terminal-shell-picker">
+            {(['cmd', 'pwsh7', 'bash'] as const).map((shell) => (
+              <label key={shell} className={`terminal-shell-option${terminalShell === shell ? ' active' : ''}`}>
+                <input
+                  type="radio"
+                  name="terminal-shell"
+                  value={shell}
+                  checked={terminalShell === shell}
+                  onChange={() => setTerminalShell(shell)}
+                />
+                <span>{shell === 'cmd' ? 'CMD' : shell === 'pwsh7' ? 'PowerShell 7' : 'Bash'}</span>
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="settings-group">
