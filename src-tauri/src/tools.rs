@@ -198,7 +198,7 @@ pub fn tool_definitions(names: &[String], terminal_shell: &str) -> Value {
             }),
             "terminal" => {
                 let desc = match terminal_shell {
-                    "cmd" => "Runs one system command. The command runs in Windows cmd.exe: write the command directly in cmd syntax. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                    "cmd" => "Runs one system command. The command runs in Windows cmd.exe via a temporary batch file: write the command directly in cmd syntax. Note: for loop variables must use double percent (%%f not %f) because batch file rules apply. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                     "bash" => "Runs one system command. The command runs in bash: write the command directly in bash syntax. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                     _ => "Runs one system command. On Windows the command runs in Windows PowerShell 7 (pwsh.exe): you are already inside a PowerShell 7 console, so write the command directly in PowerShell 7 syntax, exactly as you would type it at a pwsh prompt. Elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                 };
@@ -1124,7 +1124,10 @@ async fn tool_terminal(root: &str, args: &Value, terminal_shell: &str) -> Result
             // 方案 A：临时文件中转，绕开 list2cmdline 对内部引号的转义。
             // 命令写入 .cmd 文件（裸引号原样保留），cmd 执行文件内容。
             let temp_cmd = std::env::temp_dir().join(format!("lyra-cmd-{}-{}.cmd", std::process::id(), chrono::Utc::now().timestamp_millis()));
-            if let Err(e) = std::fs::write(&temp_cmd, &command_text) {
+            // UTF-8 BOM：cmd.exe 识别 BOM 后按 UTF-8 读文件，中文不乱码。
+            let mut file_bytes: Vec<u8> = vec![0xEF, 0xBB, 0xBF];
+            file_bytes.extend_from_slice(command_text.as_bytes());
+            if let Err(e) = std::fs::write(&temp_cmd, &file_bytes) {
                 return Err(format!("写入临时 cmd 文件失败：{e}"));
             }
             let mut builder = tokio::process::Command::new("cmd.exe");
