@@ -1131,9 +1131,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             onChange={(event) => setGlobalInstructions(event.target.value)}
             placeholder="例如：始终使用简体中文；修改文件前先阅读项目规则；回答保持简洁……"
           />
-          <div className="settings-autosave-status">
-            实时保存，立即对后续请求生效 <CheckCircle2 size={13} className="autosave-check" />
-          </div>
         </div>
 
         <div className="settings-group">
@@ -1252,9 +1249,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
             <div className="model-param-grid">
               {dryParamFields.map((field) => renderModelParamField(field))}
             </div>
-          </div>
-          <div className="settings-autosave-status">
-            <CheckCircle2 size={13} className="autosave-check" />
           </div>
         </div>
 
