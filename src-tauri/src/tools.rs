@@ -1123,7 +1123,9 @@ async fn tool_terminal(root: &str, args: &Value, terminal_shell: &str) -> Result
         "cmd" => {
             let mut builder = tokio::process::Command::new("cmd.exe");
             crate::commands::no_console_window(&mut builder);
-            builder.arg("/C").arg(&command_text);
+            // cmd.exe /C 规则：若参数以引号开头，cmd 会剥离首尾引号后执行中间内容。
+            // 整体包一层引号，让 cmd 正确保留内部引号（避免 list2cmdline 把 " 转义成 \"）。
+            builder.arg("/C").arg(format!("\"{command_text}\""));
             builder
         }
         "bash" => {
