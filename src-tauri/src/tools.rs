@@ -198,7 +198,7 @@ pub fn tool_definitions(names: &[String], terminal_shell: &str) -> Value {
             }),
             "terminal" => {
                 let desc = match terminal_shell {
-                    "cmd" => "Runs one system command. The command runs in Windows cmd.exe via a temporary batch file: write the command directly in cmd syntax. Note: for loop variables must use double percent (%%f not %f) because batch file rules apply. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
+                    "cmd" => "Runs one system command. The command runs in Windows cmd.exe via a temporary batch file: write the command directly in cmd syntax. PowerShell is NOT available in this mode: do NOT wrap commands in powershell -Command or pwsh -Command; use cmd built-ins instead (type/findstr/more/rg instead of Get-Content/Select-String). Note: for loop variables must use double percent (%%f not %f) because batch file rules apply. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                     "bash" => "Runs one system command. The command runs in bash (WSL2 on Windows): write the command directly in bash syntax. Note: escape dollar signs for bash variables (use \\$T not $T) because the tool layer pre-expands them. Windows tools (node, rg, cargo, python) need .exe suffix (e.g. node.exe, rg.exe). Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                     _ => "Runs one system command. On Windows the command runs in Windows PowerShell 7 (pwsh.exe): you are already inside a PowerShell 7 console, so write the command directly in PowerShell 7 syntax, exactly as you would type it at a pwsh prompt. Elsewhere by sh -c. Useful for installing dependencies, building, testing or batch file work. command is required. Set the working directory with the cd parameter instead of writing cd inside command; it defaults to the workspace root. Pass timeout_ms for commands that may run long. To save tokens do not pipe the output to head or tail; use head_lines or tail_lines instead.",
                 };
@@ -1119,6 +1119,19 @@ async fn tool_terminal(root: &str, args: &Value, terminal_shell: &str) -> Result
     let tail_lines = args.get("tail_lines").and_then(Value::as_u64).map(|value| value.min(100_000) as usize);
     // 根据用户选择的 terminal shell 执行命令。
     let command_text = command.to_string();
+    // cmd mode: block powershell/pwsh at the root so the model must use pure cmd syntax.
+    if terminal_shell == "cmd" {
+        let first_token = command_text.trim().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let mut blocked = false;
+        for t in ["powershell", "powershell.exe", "pwsh", "pwsh.exe"] {
+            if t == first_token.as_str() {
+                blocked = true;
+            }
+        }
+        if blocked {
+            return Err("CMD mode does not allow powershell/pwsh: write cmd commands directly (type/findstr/more/rg), do not wrap in powershell -Command.".to_string());
+        }
+    }
     let mut command = match terminal_shell {
         "cmd" => {
             // 方案 A：临时文件中转，绕开 list2cmdline 对内部引号的转义。
