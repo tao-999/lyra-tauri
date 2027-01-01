@@ -1878,21 +1878,12 @@ textarea::placeholder {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
   cursor: pointer;
   font-size: 11px;
   color: var(--muted);
-  transition: all 0.15s;
-}
-
-.terminal-shell-option:hover {
-  border-color: var(--accent);
 }
 
 .terminal-shell-option.active {
-  border-color: var(--accent);
-  background: rgba(99, 102, 241, 0.1);
   color: var(--text);
 }
 

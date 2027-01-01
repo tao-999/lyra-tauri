@@ -1,7 +1,11 @@
 {
-  "version": "1.3.25",
-  "url": "https://github.com/tao-999/lyra-tauri/releases/download/v1.3.25/Lyra_1.3.25_x64-setup.exe",
-  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTUHl2OXFJQlU4TjFsM1dkZFVzRnBUZytEWDluQjRwZ2E3OFlYUzNtQ1pURDhTWGNhSklnL0c0RWxaTkFzWGpscHVNT1c2TlFJUng2SlBpaDhZOUZiaEhUUEJrc2VmTXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzgzMjczCWZpbGU6THlyYV8xLjMuMjVfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMy4yNQpJNHB0SisyZGJwTnRNTlhOTURaMGxnTXB2VWpvRE9SQzFaTnQ2V0dnRVNoWkxnbU1kcUR4S0RhakQ4VG1kRzBQaG1aOW5Fakk5NHFJTGkvTTEzWlNEUT09Cg==",
-  "platform": "win64",
-  "notes": "修复多轮对话模型重复复述历史（会话账本 key 遮蔽导致 assistant 轮丢失）；generate_image 移除 model 覆盖参数"
+  "version": "1.3.26",
+  "notes": "分辨率/倍数改为可填输入框、终端 shell 选项去背景边框、ComfyUI 未连接隐藏绿色勾勾",
+  "pub_date": "2027-01-01T11:48:15Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://github.com/tao-999/lyra-tauri/releases/download/v1.3.26/Lyra_1.3.26_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTUHl2OXFJQlU4TncxQzRhNlhtL0k4UnlWUzAzMWhMSlpYaG1sdjROYktvUFQ5K0tzdjlQbDFWU2hlWWIvWGVkOVJMaDc0RGMza1pDT05saEwyVnNXNHY2dXUzTDFJNndZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODA0MDEyCWZpbGU6THlyYV8xLjMuMjZfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjEuMy4yNgp3S011bmp3eWhielJDOXpXVnlMY2dMK3hGaVBjWElRQm9BdXBUS2dGb1JxOTQ5cDVRNmhpbDIrRGRCWkNLOVhyQVZWSHRXQzdkd0x1SzVpNFRiclZDdz09Cg=="
+    }
+  }
 }

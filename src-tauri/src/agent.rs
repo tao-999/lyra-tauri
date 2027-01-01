@@ -2422,12 +2422,21 @@ async fn run_generate_image(
     let ratio_options = image_ratio_options(Some(image_tool));
     let explicit_ratio = args.get("aspect_ratio").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let prompt_ratio = extract_aspect_ratio_from_prompts(&prompts);
-    let requested_ratio = if !prompt_ratio.is_empty() && (explicit_ratio.is_empty() || explicit_ratio == "1:1") {
-        prompt_ratio
-    } else if explicit_ratio.is_empty() {
-        "1:1".to_string()
-    } else {
+    // 比例优先级：模型显式 aspect_ratio → prompts 兜底提取 → 设置界面所选分辨率（selectedAspectRatio）→ 1:1。
+    let selected_ratio = workflow
+        .get("selectedAspectRatio")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let requested_ratio = if !explicit_ratio.is_empty() && explicit_ratio != "1:1" {
         explicit_ratio
+    } else if !prompt_ratio.is_empty() {
+        prompt_ratio
+    } else if !selected_ratio.is_empty() {
+        selected_ratio
+    } else {
+        "1:1".to_string()
     };
     let aspect_ratio = resolve_workflow_aspect_ratio(&ratio_options, &requested_ratio);
     let megapixels = args

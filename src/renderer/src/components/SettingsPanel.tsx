@@ -724,6 +724,28 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
       ].filter((value): value is string => Boolean(value))
     )
   ]
+  // 分辨率（宽高比）选项：仅当工作流带分辨率参数（inspect 识别到比例节点）时才显示下拉框。
+  const comfyResolutionOptions =
+    comfyInspection?.aspectRatios && comfyInspection.aspectRatios.length
+      ? comfyInspection.aspectRatios
+      : selectedComfyWorkflow?.defaultAspectRatio
+        ? [selectedComfyWorkflow.defaultAspectRatio]
+        : []
+  const comfyAspectRatioValue =
+    selectedComfyWorkflow?.selectedAspectRatio ??
+    selectedComfyWorkflow?.defaultAspectRatio ??
+    comfyResolutionOptions[0] ??
+    ''
+  const comfyMegapixelsValue = String(
+    selectedComfyWorkflow?.selectedMegapixels ??
+      selectedComfyWorkflow?.defaultMegapixels ??
+      1
+  );
+  const comfyMultipleValue = String(
+    selectedComfyWorkflow?.selectedMultiple ??
+      selectedComfyWorkflow?.defaultMultiple ??
+      8
+  );
   const modelRows = useMemo<ModelRow[]>(() => {
     const rows: ModelRow[] = []
     for (const item of customModels) {
@@ -1345,7 +1367,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
               </h3>
               {comfyInspection && (
                 <div className="settings-autosave-status">
-                  {comfyInspection.message} <CheckCircle2 size={13} className="autosave-check" />
+                  {comfyInspection.message} {comfyInspection.connected && <CheckCircle2 size={13} className="autosave-check" />}
                 </div>
               )}
             </div>
@@ -1421,6 +1443,65 @@ export function SettingsPanel({ onClose }: { onClose: () => void }): React.JSX.E
                   }
                 />
               </label>
+              {comfyResolutionOptions.length > 0 && (
+                <label className="field-label">
+                  宽高比
+                  <MacSelect
+                    value={comfyAspectRatioValue}
+                    ariaLabel="选择图片宽高比"
+                    groups={[
+                      {
+                        options: comfyResolutionOptions.map((item) => ({
+                          value: item,
+                          label: item
+                        }))
+                      }
+                    ]}
+                    onChange={(value) =>
+                      selectedComfyWorkflow &&
+                      updateComfyWorkflow(selectedComfyWorkflow.id, { selectedAspectRatio: value })
+                    }
+                  />
+                </label>
+              )}
+              {selectedComfyWorkflow?.megapixelsInputName && (
+                <label className="field-label">
+                  分辨率
+                  <input
+                    key={selectedComfyWorkflow.id}
+                    autoComplete="off"
+                    spellCheck={false}
+                    inputMode="decimal"
+                    defaultValue={comfyMegapixelsValue}
+                    onChange={(event) => {
+                      const parsed = Number(event.target.value);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        updateComfyWorkflow(selectedComfyWorkflow.id, { selectedMegapixels: parsed });
+                      }
+                    }}
+                    placeholder="百万像素，如 1、2、4"
+                  />
+                </label>
+              )}
+              {selectedComfyWorkflow?.multipleInputName && (
+                <label className="field-label">
+                  倍数
+                  <input
+                    key={selectedComfyWorkflow.id}
+                    autoComplete="off"
+                    spellCheck={false}
+                    inputMode="numeric"
+                    defaultValue={comfyMultipleValue}
+                    onChange={(event) => {
+                      const parsed = Number(event.target.value);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        updateComfyWorkflow(selectedComfyWorkflow.id, { selectedMultiple: parsed });
+                      }
+                    }}
+                    placeholder="宽高倍数，如 8"
+                  />
+                </label>
+              )}
             </>
           )}
           {comfyNotice && <div className="settings-autosave-status">{comfyNotice}</div>}
