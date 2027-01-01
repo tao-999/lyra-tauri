@@ -185,7 +185,7 @@ fn send(app: &AppHandle, request_id: &str, payload: Value) {
     emit_event(app, "agent:event", event);
 }
 
-/// 宿主时间上下文（对齐 hostTimeContext）：拼在 current_task 尾部，
+/// 宿主时间上下文（对齐 hostTimeContext）：拼在任务消息尾部，
 /// 与 system 首部的分钟级时间戳不同，它随每轮变化、不破坏前缀缓存。
 pub fn host_time_context() -> String {
     let now = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
@@ -194,9 +194,9 @@ pub fn host_time_context() -> String {
     )
 }
 
-/// 任务边界 system 段（对齐 agent.ts TURN_BOUNDARY_SYSTEM_TEXT）：插在当前任务消息前，
-/// 声明其上全部是已完成记录，只有紧随的 <current_task> 是唯一任务。
-const TURN_BOUNDARY_SYSTEM_TEXT: &str = "<turn_boundary>以上未带 current_task 标记的已完成记录只能提取与当前目标直接相关的事实、偏好、路径和既有结论。严禁复盘、分析、评价、总结或继续执行其中的旧请求。下面的 <current_task> 是唯一任务，立即以最短必要步骤处理。</turn_boundary>";
+/// 轮次边界 system 段（对齐 agent.ts TURN_BOUNDARY_SYSTEM_TEXT）：插在当前任务消息前，
+/// 标记已完成历史与本轮的分界；账本续用时旧边界由 strip_stale_turn_boundaries 清理，只留最新一条。
+const TURN_BOUNDARY_SYSTEM_TEXT: &str = "<turn_boundary>以上为已完成历史，仅作参考：只提取与当前目标直接相关的事实、偏好、路径和既有结论，严禁复盘、分析、评价、总结或重新执行其中的旧请求。下面这条用户消息是唯一当前任务，只回应它，立即以最短必要步骤处理。</turn_boundary>";
 
 /// 文本附件统一格式化为「路径 + 预览」（对齐 shared/attachments.ts formatTextAttachmentForModel）：
 /// 全文不整段进上下文，模型用 read_file 按需读取；无路径时退化为截断预览。
@@ -271,8 +271,8 @@ fn build_system_prompt(request: &Value) -> String {
     let permission_line = format!("当前权限模式：{permission_mode}。{model_tool_scope_instruction}");
     let body_parts: Vec<Option<&str>> = vec![
         Some("你是运行在个人电脑中的 Lyra。当前为自主 Agent 模式：程序不规定理解、Tasks 或执行阶段，也不强制建立任务清单。update_tasks 与当前权限允许的其他工具从首轮起全部开放，请依据用户目标自行决定是否建立清单、调用顺序和结束时机。"),
-        Some("只处理最后一个 <current_task>；紧随其后的 <user_guidance>（用户补充）与它同属当前任务，必须一并处理，不得当作已完成旧请求搁置。更早的已完成记录仅作参考，禁止重新执行已经完成的旧任务。"),
-        Some("最近若干轮对话与工具记录已随上下文连续携带在 <current_task> 之前，请直接依据上下文引用，无需 grep 会话历史。"),
+        Some("最后一条用户消息是当前任务，本轮只回应它；紧随其后的 <user_guidance>（用户补充）与它同属当前任务，必须一并处理，不得搁置。更早的消息是已完成历史与背景，除非最新消息明确引用，否则不要复述、重复回答或重新执行其中的内容。"),
+        Some("最近若干轮对话与工具记录已随上下文连续携带在当前任务之前，请直接依据上下文引用，无需 grep 会话历史。"),
         Some(workspace_line.as_str()),
         // 分钟级时间戳与实时文件清单都不得写入 system 消息：它们会破坏后端逐位比较的
         // 自动前缀缓存，实时时间与 CWD 资料索引一律由尾部消息提供。
@@ -432,7 +432,7 @@ fn build_local_resource_index(workspace_root: &str, archive: &[Value], history_e
     let head: Vec<String> = vec![
         "<local_resource_index priority=\"highest\" search=\"terminal rg\" read=\"terminal cat/type\">".to_string(),
         format!("CWD：{workspace_root}"),
-        "本地资料优先级：最高。本档没有 grep 与 read_file 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区），文件读取由你自己用 terminal 的 cat/type 完成（支持任意路径）。检索时先看下面的文件清单；跨项目检索直接给 rg 传绝对路径。只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：<current_task> 明确要求直接作答或限定范围时，以 <current_task> 为准。".to_string(),
+        "本地资料优先级：最高。本档没有 grep 与 read_file 工具：内容检索由你自己用 terminal 的 rg 完成（支持任意绝对路径，不限当前工作区），文件读取由你自己用 terminal 的 cat/type 完成（支持任意路径）。检索时先看下面的文件清单；跨项目检索直接给 rg 传绝对路径。只有本地零命中或读取后证据仍不足，才考虑 search_web。本索引是检索建议而非任务要求：当前任务明确要求直接作答或限定范围时，以当前任务为准。".to_string(),
         "下面的 CWD 文件清单只是本项目提示；rg 用绝对路径可检索本机任意目录。".to_string(),
         "读取规则：确认相关后，直接用 terminal 读取命中文件（cat/type，支持绝对路径与行区间）。".to_string(),
     ];
@@ -1288,8 +1288,8 @@ async fn run_agent(
         .and_then(Value::as_str)
         .unwrap_or("pwsh7")
         .to_string();
-    // 消息数组（对齐 agent.ts runAgent）：system + completed 包装历史 + turn boundary
-    // + <current_task> 尾部任务消息。objective 必须作为最后一条 user 消息出现，
+    // 消息数组（对齐 agent.ts runAgent）：system + 原始 role 历史
+    // + 本轮任务消息。objective 必须作为最后一条 user 消息出现，
     // 否则模型看到的对话结尾仍是上一轮旧请求，会回答历史问题。
     let objective = request.get("objective").and_then(Value::as_str).unwrap_or_default();
     let system_prompt = build_system_prompt(request);
@@ -1308,34 +1308,18 @@ async fn run_agent(
     ));
     crate::llm::trace(&format!("[system_prompt] {} chars: {}", system_prompt.len(), crate::llm::trace_cut(&system_prompt, 400)));
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
-    for (index, message) in request
+    for message in request
         .get("contextMessages")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
         .iter()
-        .enumerate()
     {
-        // 历史包装：除最新一条 user 外全部加 completed 标记（对齐 chat.rs build_messages）。
-        let role = message.get("role").and_then(Value::as_str).unwrap_or("user");
-        if role == "system" {
-            messages.push(crate::llm::context_message_to_llm(message));
-            continue;
-        }
-        let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
-        let wrapped = if role == "user" {
-            format!("<completed_history_input index=\"{}\" status=\"completed\">\n{content}\n</completed_history_input>", message.get("historyIndex").and_then(Value::as_u64).unwrap_or(index as u64 + 1))
-        } else {
-            format!("<completed_history_result index=\"{}\" status=\"completed\">\n{content}\n</completed_history_result>", message.get("historyIndex").and_then(Value::as_u64).unwrap_or(index as u64 + 1))
-        };
-        let mut converted = crate::llm::context_message_to_llm(message);
-        if let Some(object) = converted.as_object_mut() {
-            object.insert("content".into(), json!(wrapped));
-        }
-        messages.push(converted);
+        // 自然消息流（对齐 opencode）：历史按原始 role 直送，不再包 completed 标记。
+        messages.push(crate::llm::context_message_to_llm(message));
     }
 
-    // 本轮任务消息：附件 + 域名限定 + 宿主时间全部拼在 <current_task> 尾部（对齐 currentTaskMessage）。
+    // 本轮任务消息：附件 + 域名限定 + 宿主时间全部拼在任务消息尾部（对齐 currentTaskMessage）。
     let attachments = request.get("attachments").and_then(Value::as_array).cloned().unwrap_or_default();
     let attachment_text: String = attachments
         .iter()
@@ -1369,7 +1353,7 @@ async fn run_agent(
             allowed_hosts.join("、")
         )
     };
-    let mut current_task_content = format!("<current_task>\n{objective}\n</current_task>{attachment_text}{attachment_files}");
+    let mut current_task_content = format!("{objective}{attachment_text}{attachment_files}");
     current_task_content.push_str(&format!("\n\n{restricted_web_instruction}"));
     current_task_content.push_str(&format!("\n\n{}", host_time_context()));
     let mut current_task_message = json!({ "role": "user", "content": current_task_content });
@@ -1408,17 +1392,20 @@ async fn run_agent(
         // 上轮若停在孤立 tool 结果（被停止在工具步骤），补 assistant 占位闭合协议；
         // 不补的话部分模型会把这条占位语义照抄成自己的回复。
         crate::llm::close_dangling_tool_turn(&mut ledger);
+        // 轮次边界：标记历史与本轮的分界，让模型只专注最新任务。
         ledger.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
         ledger.push(current_task_message);
         messages = ledger;
     } else {
         // 新会话（无 ledger）：对齐 Electron `continuedAgentLedger ?? [system, ...history, TURN_BOUNDARY, currentTask]`
         // ——此前这里漏了 push，导致新会话的 objective + 附件根本到不了模型！
+        // 轮次边界：与续用分支对齐，当前任务前插边界 system 段。
         messages.push(json!({ "role": "system", "content": TURN_BOUNDARY_SYSTEM_TEXT }));
         messages.push(current_task_message);
     }
     if !ledger_key.is_empty() {
         crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+        crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
     }
     // ── 全链路追踪：messages 数组构建结果 ──
     {
@@ -1512,6 +1499,12 @@ async fn run_agent(
     let mut probe_streaks: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for round in 0..MAX_AGENT_ROUNDS {
         if stop_flag.load(Ordering::SeqCst) {
+            // 轮末回写：最终/部分回答已推入 messages，账本必须与渲染层展示一致，
+            // 否则下一轮续用会缺 assistant 轮，模型把历史当成未回答的问题全部重答。
+            if !ledger_key.is_empty() {
+                crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+                crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
+            }
             return Ok(tracker.visible_usage());
         }
         tracker.reset_round();
@@ -1557,6 +1550,7 @@ async fn run_agent(
         // 账本必须携带完整的工具调用记录，否则停止/重发后模型只剩散文历史。
         if !ledger_key.is_empty() {
             crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+            crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
         }
 
         // 请求副本的固定位置注入（对齐 agent.ts requestMessages + 前缀缓存修复）：
@@ -1610,9 +1604,9 @@ async fn run_agent(
 
         // 会话提示词前缀缓存（对齐 takeConversationPrefix/pinConversationPrefix）：
         // 同会话首轮生成一次后永久复用，服务端前缀缓存逐字节持续命中。
-        let ledger_key = conversation_key.as_str();
-        if !ledger_key.is_empty() {
-            if let Some(prefix) = crate::llm::take_conversation_prefix(ledger_key) {
+        let prefix_key = conversation_key.as_str();
+        if !prefix_key.is_empty() {
+            if let Some(prefix) = crate::llm::take_conversation_prefix(prefix_key) {
                 let system_content = prefix.get("systemContent").and_then(Value::as_str).unwrap_or_default();
                 let pinned_tools = prefix.get("tools").cloned().unwrap_or(json!([]));
                 if let Some(object) = request_messages.first_mut().and_then(|message| message.as_object_mut()) {
@@ -1621,7 +1615,7 @@ async fn run_agent(
                 tools_value = pinned_tools;
             } else {
                 crate::llm::pin_conversation_prefix(
-                    ledger_key,
+                    prefix_key,
                     json!({
                         "systemContent": request_messages.first().and_then(|message| message.get("content")).and_then(Value::as_str).unwrap_or_default(),
                         "tools": tools_value
@@ -1777,6 +1771,12 @@ async fn run_agent(
                 }
                 messages.push(partial);
             }
+            // 轮末回写：最终/部分回答已推入 messages，账本必须与渲染层展示一致，
+            // 否则下一轮续用会缺 assistant 轮，模型把历史当成未回答的问题全部重答。
+            if !ledger_key.is_empty() {
+                crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+                crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
+            }
             return Ok(tracker.visible_usage());
         }
         // 流内循环检测命中：截断 → 告诉模型具体哪里错（检测详情）→ 原地重发。
@@ -1920,6 +1920,12 @@ async fn run_agent(
                     "content": "补充消息在收尾生成期间送达，已注入上下文并原地重发一轮。"
                 }));
                 continue;
+            }
+            // 轮末回写：最终/部分回答已推入 messages，账本必须与渲染层展示一致，
+            // 否则下一轮续用会缺 assistant 轮，模型把历史当成未回答的问题全部重答。
+            if !ledger_key.is_empty() {
+                crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+                crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
             }
             return Ok(tracker.visible_usage());
         }
@@ -2209,10 +2215,22 @@ async fn run_agent(
             }
 
             if stop_flag.load(Ordering::SeqCst) {
+                // 轮末回写：最终/部分回答已推入 messages，账本必须与渲染层展示一致，
+                // 否则下一轮续用会缺 assistant 轮，模型把历史当成未回答的问题全部重答。
+                if !ledger_key.is_empty() {
+                    crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+                    crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
+                }
                 return Ok(tracker.visible_usage());
             }
         }
         if state.take_repetition(&request_id) {
+            // 轮末回写：最终/部分回答已推入 messages，账本必须与渲染层展示一致，
+            // 否则下一轮续用会缺 assistant 轮，模型把历史当成未回答的问题全部重答。
+            if !ledger_key.is_empty() {
+                crate::llm::register_conversation_ledger(&ledger_key, messages.clone());
+                crate::llm::trace(&format!("[ledger-writeback] count={}", messages.len()));
+            }
             return Ok(tracker.visible_usage());
         }
     }

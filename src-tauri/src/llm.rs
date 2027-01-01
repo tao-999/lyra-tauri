@@ -1142,9 +1142,12 @@ fn write_ledger_file(key: &str, messages: &[Value]) {
 /// 都不存在时返回 None，调用方回退重建式 prompt。
 pub fn take_conversation_ledger(key: &str) -> Option<Vec<Value>> {
     if let Some((_, messages)) = conversation_ledger().lock().unwrap().remove(key) {
+        trace(&format!("[ledger-take] mem key={key} count={}", messages.len()));
         return Some(messages);
     }
-    read_ledger_file(key)
+    let file = read_ledger_file(key);
+    trace(&format!("[ledger-take] file key={key} count={}", file.as_ref().map(|m| m.len()).unwrap_or(0)));
+    file
 }
 
 /// 把本轮消息数组写回会话账本（内存 + 磁盘），后续轮次直接复用；
