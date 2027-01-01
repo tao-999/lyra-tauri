@@ -576,7 +576,7 @@ fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
             let checkpoint = workflow.get("selectedModel").or_else(|| workflow.get("defaultModel")).and_then(Value::as_str).unwrap_or_default();
             let steps = workflow.get("selectedSteps").or_else(|| workflow.get("defaultSteps")).and_then(Value::as_u64).unwrap_or(20);
             format!(
-                "Active workflow: \"{name}\". All configurable parameters are exposed through this tool's arguments — never read, grep or parse ComfyUI workflow JSON files (such as *.json in the workspace) to discover image settings. {size_text} Checkpoint/model: currently \"{checkpoint}\"; pass model to override it for this call. Sampling steps: workflow default {steps} — this is the recommended value; only pass steps when the user explicitly asks for a different step count, otherwise omit it and keep the default."
+                "Active workflow: \"{name}\". All configurable parameters are exposed through this tool's arguments — never read, grep or parse ComfyUI workflow JSON files (such as *.json in the workspace) to discover image settings. {size_text} Checkpoint/model: currently \"{checkpoint}\"; the model always follows the workflow selection (no per-call override). Sampling steps: workflow default {steps} — this is the recommended value; only pass steps when the user explicitly asks for a different step count, otherwise omit it and keep the default."
             )
         }
         None => "No ComfyUI workflow is selected yet; calling this tool returns a configuration hint telling the user to pick one in Settings.".to_string(),
@@ -589,7 +589,7 @@ fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
         "aspect_ratio is a REQUIRED parameter; you must always provide it on every call, choosing one of the allowed values; "
     };
     let description = format!(
-        "Generates images with the local ComfyUI service. {workflow_info} prompts is required: an array of strings where each element is one complete English Prompt (subject, style, lighting, composition details) and produces one image; when the user asks for multiple images, pass multiple array elements — line breaks inside a single element are allowed and kept as part of that Prompt. The aspect ratio, orientation (landscape/portrait/square) and resolution are controlled ONLY by the aspect_ratio parameter — never describe them with words inside the prompt text (do not write \"landscape\", \"portrait\", \"wide\", \"16:9\" or any ratio/orientation wording in prompts); put every such requirement into aspect_ratio instead. {ratio_required_text}megapixels must always be passed on every call; steps and model are optional per-call overrides: aspect_ratio accepts common ratios such as 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9; when the user explicitly asks for a specific ratio, pass that ratio, and when the user does not specify one, always pass aspect_ratio as \"1:1\" explicitly — never omit it and never infer or guess a ratio from the prompt content, because the workflow JSON may have a non-square ratio saved as its own default; megapixels is the total pixel budget, e.g. 1 for 1MP or 4 for roughly 2048x2048; always pass it on every call, and when the user does not specify a resolution, pass 1 explicitly (never omit it); steps overrides sampling steps ONLY when the user explicitly requests a specific step count — the workflow default is the recommended value, never change it on your own; model overrides the checkpoint name. Generated images are shown to the user automatically; the tool result only returns saved file names."
+        "Generates images with the local ComfyUI service. {workflow_info} prompts is required: an array of strings where each element is one complete English Prompt (subject, style, lighting, composition details) and produces one image; when the user asks for multiple images, pass multiple array elements — line breaks inside a single element are allowed and kept as part of that Prompt. The aspect ratio, orientation (landscape/portrait/square) and resolution are controlled ONLY by the aspect_ratio parameter — never describe them with words inside the prompt text (do not write \"landscape\", \"portrait\", \"wide\", \"16:9\" or any ratio/orientation wording in prompts); put every such requirement into aspect_ratio instead. {ratio_required_text}megapixels must always be passed on every call; steps is an optional per-call override: aspect_ratio accepts common ratios such as 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9; when the user explicitly asks for a specific ratio, pass that ratio, and when the user does not specify one, always pass aspect_ratio as \"1:1\" explicitly — never omit it and never infer or guess a ratio from the prompt content, because the workflow JSON may have a non-square ratio saved as its own default; megapixels is the total pixel budget, e.g. 1 for 1MP or 4 for roughly 2048x2048; always pass it on every call, and when the user does not specify a resolution, pass 1 explicitly (never omit it); steps overrides sampling steps ONLY when the user explicitly requests a specific step count — the workflow default is the recommended value, never change it on your own; the model always follows the workflow selection (no per-call override). Generated images are shown to the user automatically; the tool result only returns saved file names."
     );
     let mut required: Vec<Value> = vec![json!("prompts")];
     if !ratio_options.is_empty() {
@@ -624,10 +624,6 @@ fn generate_image_tool_definition(image_tool: Option<&Value>) -> Value {
                     "steps": {
                         "type": "number",
                         "description": "Optional sampling steps override (1-200). The workflow default is the recommended value — only pass this when the user explicitly asks for a different step count; otherwise omit it."
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": "Optional checkpoint/model name override for this call; defaults to the workflow's configured model"
                     }
                 },
                 "additionalProperties": false
@@ -2451,20 +2447,12 @@ async fn run_generate_image(
     let height = computed_size
         .map(|size| size.1)
         .unwrap_or_else(|| workflow.get("selectedHeight").or_else(|| workflow.get("defaultHeight")).and_then(Value::as_u64).unwrap_or(1024));
-    let checkpoint = args
-        .get("model")
+    let checkpoint = workflow
+        .get("selectedModel")
+        .or_else(|| workflow.get("defaultModel"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            workflow
-                .get("selectedModel")
-                .or_else(|| workflow.get("defaultModel"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        });
+        .unwrap_or_default()
+        .to_string();
 
     let agent_request_id = request.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
     // 停止标志跟随 agent 请求：用户停止任务时同步打断 ComfyUI 轮询。
