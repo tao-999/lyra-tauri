@@ -1640,7 +1640,9 @@ pub async fn stream_chat_completion(
 
     // 序列化前整理（对齐 providerMessages）：system 归并 → tool 序列规范化 →
     // 宿主标记转 Markdown（tool 结果原样保留）。
-    let prepared_messages: Vec<Value> = normalize_tool_message_sequence(&normalize_system_message_order(messages))
+    let ordered_messages = normalize_system_message_order(messages);
+    let stripped_messages = strip_empty_name_tool_calls(&ordered_messages);
+    let prepared_messages: Vec<Value> = normalize_tool_message_sequence(&stripped_messages)
         .into_iter()
         .map(|message| {
             if message.get("role").and_then(Value::as_str) == Some("tool") {
@@ -2358,6 +2360,16 @@ fn finish(
         if name.is_empty() && arguments.is_empty() {
             continue;
         }
+        if name.trim().is_empty() {
+            // 模型残缺输出：只吐了 arguments 没吐 function.name。空名调用无法分发
+            // （tools.rs 兜底「未知工具」），且会被严格服务端（Basalt）整请求拒绝。丢弃该槽位，
+            // 不让空名进入 tool_calls → assistant 消息 → 会话账本。
+            result.parse_error = Some(format!(
+                "工具调用缺少名称，已丢弃（参数片段：{}）",
+                arguments.chars().take(120).collect::<String>()
+            ));
+            continue;
+        }
         let parsed_args = if arguments.trim().is_empty() {
             json!({})
         } else {
@@ -2443,6 +2455,46 @@ fn tool_call_ids(message: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// 发送前清洗空名工具调用：剔除 assistant 消息中 function.name 为空串或缺失的 tool_call。
+/// 历史账本可能残留模型残缺输出造成的空名调用，Basalt 等严格服务端会因此拒绝整个请求。
+/// 必须在 normalize_tool_message_sequence 之前执行：被剔除调用的孤儿 tool 结果会被其自动丢弃。
+pub fn strip_empty_name_tool_calls(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|message| {
+            if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                return message.clone();
+            }
+            let Some(calls) = message.get("tool_calls").and_then(Value::as_array) else {
+                return message.clone();
+            };
+            let is_empty_name = |call: &Value| {
+                call.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .map(|name| name.trim().is_empty())
+                    .unwrap_or(true)
+            };
+            if !calls.iter().any(|call| is_empty_name(call)) {
+                return message.clone();
+            }
+            let cleaned: Vec<Value> = calls
+                .iter()
+                .filter(|call| !is_empty_name(call))
+                .cloned()
+                .collect();
+            let mut updated = message.clone();
+            if let Some(object) = updated.as_object_mut() {
+                if cleaned.is_empty() {
+                    object.remove("tool_calls");
+                } else {
+                    object.insert("tool_calls".into(), Value::Array(cleaned));
+                }
+            }
+            updated
+        })
+        .collect()
 }
 
 /// 工具消息序列规范化（对齐 normalizeToolMessageSequence）：assistant tool_calls 的每个 id

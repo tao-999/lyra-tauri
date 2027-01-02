@@ -2013,6 +2013,11 @@ pub fn dedupe_tool_calls(calls: Vec<Value>) -> Vec<Value> {
     calls
         .into_iter()
         .filter(|call| {
+            // 空名调用无法分发（兜底「未知工具」）且会被严格服务端拒绝，直接剔除。
+            let call_name = call.get("name").and_then(Value::as_str).unwrap_or_default();
+            if call_name.trim().is_empty() {
+                return false;
+            }
             let signature = format!(
                 "{}\u{0}{}",
                 call.get("name").and_then(Value::as_str).unwrap_or_default(),
